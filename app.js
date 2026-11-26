@@ -8,6 +8,11 @@
   // タッチ画面（iPad 等）の判定：ボタン等を指で押しやすい大きさにする
   if (navigator.maxTouchPoints > 0 || "ontouchstart" in window || matchMedia("(pointer: coarse)").matches) document.documentElement.classList.add("touch");
 
+  // iPad では入力欄に自動でカーソルを置かない（キーボードとカーソルの点滅が出続けるため）
+  const IS_TOUCH = document.documentElement.classList.contains("touch");
+  const focusPC = (el) => { if (el && !IS_TOUCH) el.focus(); };
+  const blurAll = () => { const a = document.activeElement; if (a && a !== document.body && a.blur) a.blur(); };
+
   const CFG = Object.assign({
     base: { name: "北九州空港", lat: 33.845833, lon: 131.034722 },
     cruiseSpeedKt: 120, magneticVariation: -7.6, routeAGL_m: 300, siteRingsM: [50, 100],
@@ -208,7 +213,7 @@
     if (destMeta && $("hospInput").value.trim() !== destMeta.coordText) { destMeta = null; sel.value = ""; }
     updateHints();
   });
-  $("hospClear").addEventListener("click", () => { clearDest(); $("destSearch").focus(); });
+  $("hospClear").addEventListener("click", () => { clearDest(); focusPC($("destSearch")); });
 
   /* ---------- 名称検索 ---------- */
   const normJ = (t) => (t || "").normalize("NFKC").toLowerCase().replace(/[\s・()（）]/g, "")
@@ -380,7 +385,7 @@
     }
   }
   document.querySelectorAll(".wp-add").forEach((b) =>
-    b.addEventListener("click", () => addWpRow(+b.dataset.sec).focus()));
+    b.addEventListener("click", () => focusPC(addWpRow(+b.dataset.sec))));
 
   // 経由地の読み取り（エラー時は {error}）
   function readWps(sec) {
@@ -432,7 +437,7 @@
     $("results").classList.add("hidden");
     $("siteInput").value = ""; clearDest();
     for (let i = 1; i <= 3; i++) $("wpList" + i).innerHTML = "";
-    updateHints(); window.scrollTo(0, 0); $("siteInput").focus();
+    updateHints(); window.scrollTo(0, 0); focusPC($("siteInput"));
   });
   document.querySelectorAll("[data-copy]").forEach((b) =>
     b.addEventListener("click", () => copyText($(b.dataset.copy).textContent)));
@@ -455,6 +460,7 @@
     if (s.error) { toast("救助現場：" + s.error, true); $("siteInput").focus(); return; }
     if (!h.empty && h.error) { toast("搬送先：" + h.error, true); $("hospInput").focus(); return; }
 
+    if (IS_TOUCH) blurAll();   // 実行したらキーボードを閉じる
     const mySeq = ++runSeq;
     const site = { lat: s.lat, lon: s.lon, name: "救助現場" };
     let hosp = null;
@@ -908,29 +914,47 @@
     $("mapZoom").textContent = "Z" + z;
   }
   // 地理院タイルを描画（結果のルート図・地図ピッカー共通）
+  /* 地理院タイルを描画（結果のルート図・地図ピッカー共通）
+   *  ちらつき防止：表示中のタイル画像は作り直さずに位置だけ更新し、
+   *  新しく必要になったタイルだけ追加、不要になったタイルだけ削除する */
   function renderTiles(tilesDiv, W, H, left, top, z, onFail) {
-    tilesDiv.innerHTML = "";
+    const cache = tilesDiv._tiles || (tilesDiv._tiles = new Map());
+    const used = new Set();
     tileStat = { ok: 0, ng: 0 };
-    const addLayer = (def, opacity) => {
+    const addLayer = (def, opacity, zi) => {
       const tz = Math.min(z, def.max);            // ネイティブ最大ズームを超えたら拡大表示
       const sc = Math.pow(2, z - tz), ts = TILE * sc;
       const n = Math.pow(2, tz);
       const x0 = Math.floor(left / ts), x1 = Math.floor((left + W) / ts);
       const y0 = Math.max(0, Math.floor(top / ts)), y1 = Math.min(n - 1, Math.floor((top + H) / ts));
       for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
-        const img = new Image();
-        img.className = "tile"; img.alt = ""; img.draggable = false;
-        img.style.cssText = "left:" + Math.round(tx * ts - left) + "px;top:" + Math.round(ty * ts - top) +
-          "px;width:" + Math.ceil(ts) + "px;height:" + Math.ceil(ts) + "px;opacity:" + opacity;
-        img.onload = () => { tileStat.ok++; };
-        img.onerror = () => { img.style.visibility = "hidden"; tileStat.ng++; if (onFail) onFail(); };
         const wxT = ((tx % n) + n) % n;
-        img.src = def.url.replace("{z}", tz).replace("{x}", wxT).replace("{y}", ty);
-        tilesDiv.appendChild(img);
+        const src = def.url.replace("{z}", tz).replace("{x}", wxT).replace("{y}", ty);
+        const key = z + "|" + tx + "|" + src;
+        used.add(key);
+        let img = cache.get(key);
+        if (!img) {
+          img = new Image();
+          img.className = "tile"; img.alt = ""; img.draggable = false; img.decoding = "async";
+          img.onload = () => { img.dataset.st = "ok"; };
+          img.onerror = () => { img.dataset.st = "ng"; img.style.visibility = "hidden"; tileStat.ng++; if (onFail) onFail(); };
+          img.src = src;
+          cache.set(key, img);
+          tilesDiv.appendChild(img);
+        } else if (img.dataset.st === "ok") tileStat.ok++;
+        else if (img.dataset.st === "ng") tileStat.ng++;
+        img.style.left = Math.round(tx * ts - left) + "px";
+        img.style.top = Math.round(ty * ts - top) + "px";
+        img.style.width = img.style.height = Math.ceil(ts) + "px";
+        img.style.opacity = opacity;
+        img.style.zIndex = zi;
       }
     };
-    addLayer(MAP_LAYERS[mapView.layer] || MAP_LAYERS.std, 1);
-    if (mapView.hill && mapView.layer !== "photo") addLayer(HILLSHADE, 0.45);
+    addLayer(MAP_LAYERS[mapView.layer] || MAP_LAYERS.std, 1, 1);
+    if (mapView.hill && mapView.layer !== "photo") addLayer(HILLSHADE, 0.45, 2);
+    // 不要になったタイルを削除
+    cache.forEach((img, key) => { if (!used.has(key)) { img.remove(); cache.delete(key); } });
+    if (onFail && tileStat.ok === 0 && tileStat.ng >= 2) onFail();
   }
   function checkTiles() {
     if (tileStat.ok === 0 && tileStat.ng >= 2) {
@@ -1497,6 +1521,7 @@
   const pk = { z: 10, cx: 0, cy: 0, sel: null, input: null, ctx: [], inited: false, seq: 0 };
 
   function openPicker(opt) {
+    blurAll();                 // 開く前にキーボードを閉じる
     initPicker();
     pk.input = opt.input;
     pk.sel = null;
@@ -1607,7 +1632,7 @@
     inp.dispatchEvent(new Event("input", { bubbles: true }));
     closePicker();
     toast("地図から座標を設定しました");
-    inp.focus();
+    if (IS_TOUCH) blurAll(); else inp.focus();
   }
 
   function pkRender() {
@@ -2159,6 +2184,7 @@
   }
   function openIpadQr() {
     if (!state) return;
+    blurAll();
     const pl = buildIpadPayload(state);
     let qr;
     try { qr = QR.encode(QR.utf8(pl.text)); }
@@ -2186,5 +2212,5 @@
 
   // テスト用に公開
   window.__briefing = { parseCoord, fmtDMS, distKm, bearing, parseMetar, parseTaf, elemsLine, buildIpadPayload: () => buildIpadPayload(state), QR };
-  $("siteInput").focus();
+  focusPC($("siteInput"));
 })();
