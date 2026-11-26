@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ブリーフィング">
+<meta name="theme-color" content="#0b0f14">
+<meta name="format-detection" content="telephone=no">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<title>山岳救助 出動前ブリーフィング</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">
+    <span class="brand-mark">HEMS</span>
+    <div>
+      <h1>山岳救助 出動前ブリーフィング</h1>
+      <p class="sub">拠点：<span id="baseName">北九州空港</span>　<span id="baseCoord"></span></p>
+    </div>
+  </div>
+  <div class="clock" id="clock">--:--:--</div>
+</header>
+
+<main>
+  <!-- ================= 入力 ================= -->
+  <section class="panel input-panel" id="inputPanel">
+    <div class="field">
+      <label for="siteInput"><span class="badge red">必須</span> ① 救助現場の座標</label>
+      <div class="row">
+        <input id="siteInput" type="text" autocomplete="off" spellcheck="false"
+               placeholder="例）33.583333, 130.916667　／　33°35'00&quot;N 130°55'00&quot;E　／　33-35-00, 130-55-00">
+        <button type="button" class="btn map-pick" id="sitePick" title="地図をクリックして救助現場を指定">🗺 地図で指定</button>
+      </div>
+      <div class="parse-hint" id="siteHint"></div>
+    </div>
+
+    <div class="field">
+      <label for="hospInput"><span class="badge gray">任意</span> ② 搬送先（病院・ドッキングポイント）の座標 <small>（空欄＝搬送先未定・現場直行モード）</small></label>
+      <div class="row">
+        <div class="dest-search">
+          <input id="destSearch" type="text" autocomplete="off" spellcheck="false"
+                 placeholder="🔍 名称で検索（登録済みの病院・ドッキングポイント／地名・施設名・住所）">
+          <div id="destResults" class="dest-results hidden" role="listbox"></div>
+        </div>
+        <select id="hospPreset" title="登録済みの搬送先から選択">
+          <option value="">― 一覧から選択（未定＝空欄） ―</option>
+        </select>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input id="hospInput" type="text" autocomplete="off" spellcheck="false"
+               placeholder="搬送先の座標（検索・一覧・地図で指定、または直接入力）">
+        <button type="button" class="btn map-pick" id="hospPick" title="地図をクリックして搬送先を指定">🗺 地図で指定</button>
+        <button type="button" class="btn ghost" id="hospClear" title="搬送先をクリア">✕ クリア</button>
+      </div>
+      <div class="dest-name" id="destName"></div>
+      <div class="parse-hint" id="hospHint"></div>
+    </div>
+
+    <div class="field wp-field">
+      <label><span class="badge gray">任意</span> ③ 経由地 <small>（区間ごとに追加。空欄の行は無視されます）</small></label>
+      <div class="wp-groups">
+        <div class="wp-group l1" data-sec="1">
+          <div class="wp-head"><span class="wp-title">区間① 往路：空港 → 現場</span>
+            <button type="button" class="btn mini wp-add" data-sec="1">＋ 経由地を追加</button></div>
+          <div class="wp-list" id="wpList1"></div>
+        </div>
+        <div class="wp-group l2" data-sec="2">
+          <div class="wp-head"><span class="wp-title">区間② 搬送：現場 → 搬送先</span>
+            <button type="button" class="btn mini wp-add" data-sec="2">＋ 経由地を追加</button></div>
+          <div class="wp-list" id="wpList2"></div>
+        </div>
+        <div class="wp-group l3" data-sec="3">
+          <div class="wp-head"><span class="wp-title">区間③ 帰投：搬送先 → 空港</span>
+            <button type="button" class="btn mini wp-add" data-sec="3">＋ 経由地を追加</button></div>
+          <div class="wp-list" id="wpList3"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button type="button" class="btn primary big" id="runBtn">▶ 実行（Enter）</button>
+      <span class="mode-tag" id="modeTag">モード：―</span>
+      <label class="chk"><input type="checkbox" id="autoKml"> 実行時にKMLを自動ダウンロード</label>
+    </div>
+  </section>
+
+  <!-- ================= 結果 ================= -->
+  <section id="results" class="hidden">
+
+    <div class="toolbar">
+      <button type="button" class="btn kml" id="kmlBtn">🌏 Google Earth Pro 用 KML をダウンロード</button>
+      <button type="button" class="btn ghost" id="kmlSimpleBtn" title="地点と地表ルートのみの軽量版">KML 簡易版</button>
+      <button type="button" class="btn ipad" id="ipadQrBtn" title="救助現場までのルート（経由地・順番）をiPadアプリへ渡すQRコード">📱 iPad連携QR</button>
+      <a class="btn ghost" id="geWebBtn" target="_blank" rel="noopener">🌐 ブラウザ版 Google Earth で現場を開く</a>
+      <button type="button" class="btn ghost" id="printBtn">🖨 印刷</button>
+      <button type="button" class="btn ghost" id="resetBtn">↺ 新規入力</button>
+    </div>
+
+    <!-- 救助現場 -->
+    <div class="card site">
+      <div class="card-head"><span class="pin red"></span>救助現場</div>
+      <div class="dms" id="siteDms">―</div>
+      <div class="dd-row">
+        <span class="dd" id="siteDd">―</span>
+        <button type="button" class="btn mini" data-copy="siteDms">DMSコピー</button>
+        <button type="button" class="btn mini" data-copy="siteDd">10進コピー</button>
+      </div>
+      <div class="elev">
+        <div class="elev-label">標高</div>
+        <div class="elev-val" id="siteElev">取得中…</div>
+      </div>
+    </div>
+
+    <!-- 搬送先 -->
+    <div class="card hosp" id="hospCard">
+      <div class="card-head"><span class="pin yellow"></span>搬送先 <span id="hospName" class="hosp-name"></span></div>
+      <div id="hospBody">
+        <div class="dms" id="hospDms">―</div>
+        <div class="dd-row">
+          <span class="dd" id="hospDd">―</span>
+          <button type="button" class="btn mini" data-copy="hospDms">DMSコピー</button>
+          <button type="button" class="btn mini" data-copy="hospDd">10進コピー</button>
+        </div>
+        <div class="elev">
+          <div class="elev-label">標高</div>
+          <div class="elev-val small" id="hospElev">取得中…</div>
+        </div>
+      </div>
+      <div id="hospUndecided" class="undecided">搬送先：未定</div>
+    </div>
+
+    <!-- 気象 -->
+    <div class="card wx" id="wxCard">
+      <div class="card-head">気象　METAR / TAF（救助現場に近い空港・日本語訳）
+        <button type="button" class="btn mini" id="wxReload" style="margin-left:auto">↻ 最新に更新</button></div>
+      <div class="wx-tabs" id="wxTabs"></div>
+      <div id="wxBody"></div>
+      <div class="wx-note">データ：MET Norway（api.met.no、CC BY 4.0）。日本語訳は自動変換による参考訳です。原文（上段の英文）を正とし、
+        正式な気象情報は気象庁・航空気象情報で確認してください。⚠注意表示の基準は config.js の wxCaution で変更できます。</div>
+    </div>
+
+    <!-- 区間 -->
+    <div class="legs" id="legs"></div>
+
+    <!-- ナビゲーションログ -->
+    <div class="card navlog">
+      <div class="card-head">ナビゲーションログ（経由地を含む全レグ）</div>
+      <div class="navlog-wrap"><table id="navlog"></table></div>
+    </div>
+
+    <!-- 合計 + 概略図 -->
+    <div class="bottom">
+      <div class="card total" id="totalCard">
+        <div class="card-head">全行程 合計距離（経由地を含む）</div>
+        <div class="total-val" id="totalVal">―</div>
+        <div class="total-sub" id="totalSub"></div>
+        <div class="act-box" id="actBox"></div>
+      </div>
+      <div class="card schematic">
+        <div class="card-head">ルート図（地理院地図・真北上）</div>
+        <div class="mapbox" id="mapBox">
+          <div class="tiles" id="mapTiles"></div>
+          <svg id="mapSvg" class="map-svg"></svg>
+          <div class="map-ctrl">
+            <select id="mapLayer" title="背景地図"></select>
+            <label class="map-chk"><input type="checkbox" id="mapHill"> 陰影起伏</label>
+            <button type="button" class="mbtn" id="mapZin" title="拡大">＋</button>
+            <button type="button" class="mbtn" id="mapZout" title="縮小">－</button>
+            <button type="button" class="mbtn wide" id="mapFit" title="全地点を表示">全体</button>
+            <button type="button" class="mbtn wide" id="mapSite" title="救助現場を拡大">現場</button>
+            <button type="button" class="mbtn wide full-btn" id="mapFull" title="ルート図を全画面で表示">⛶ 全画面</button>
+            <button type="button" class="mbtn wide back-btn" id="mapBack" title="元の画面に戻る（Esc）">← 戻る</button>
+            <span class="map-zoom" id="mapZoom"></span>
+            <div class="as-row" id="mapAs"><span class="as-head">空域</span></div>
+          </div>
+          <div class="map-msg hidden" id="mapMsg"></div>
+          <div class="map-attr" id="mapAttr"></div>
+        </div>
+      </div>
+    </div>
+
+    <p class="foot-note" id="footNote"></p>
+  </section>
+</main>
+
+<!-- 地図ピッカー -->
+<div id="picker" class="picker hidden" role="dialog" aria-modal="true">
+  <div class="picker-box">
+    <div class="picker-head">
+      <span class="picker-title" id="pkTitle">地図で指定</span>
+      <span class="picker-help">地図をタップ（クリック）で地点を指定／ドラッグで移動／2本指・ホイール・＋－で拡大縮小</span>
+      <button type="button" class="btn ghost" id="pkClose" title="閉じる（Esc）">✕</button>
+    </div>
+    <div class="mapbox picker-map" id="pkBox">
+      <div class="tiles" id="pkTiles"></div>
+      <svg class="map-svg" id="pkSvg"></svg>
+      <div class="map-ctrl">
+        <select id="pkLayer" title="背景地図"></select>
+        <label class="map-chk"><input type="checkbox" id="pkHill"> 陰影起伏</label>
+        <button type="button" class="mbtn" id="pkZin" title="拡大">＋</button>
+        <button type="button" class="mbtn" id="pkZout" title="縮小">－</button>
+        <span class="map-zoom" id="pkZoom"></span>
+        <div class="as-row" id="pkAs"><span class="as-head">空域</span></div>
+      </div>
+      <div class="map-attr">出典：<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a></div>
+    </div>
+    <div class="picker-foot">
+      <div class="pk-sel">
+        <div class="pk-dms" id="pkDms">― 地点未指定 ―</div>
+        <div class="pk-sub" id="pkSub"></div>
+      </div>
+      <button type="button" class="btn ghost" id="pkCancel">キャンセル</button>
+      <button type="button" class="btn primary" id="pkOk" disabled>✔ この地点で決定</button>
+    </div>
+  </div>
+</div>
+
+<!-- iPad連携QR -->
+<div id="qrModal" class="picker hidden" role="dialog" aria-modal="true">
+  <div class="qr-box">
+    <div class="picker-head">
+      <span class="picker-title">📱 iPadアプリへルートを渡す（救助現場まで）</span>
+      <span class="picker-help">他のiPadはカメラでQRコードを読み取り／このiPadは下のボタンで開く</span>
+      <button type="button" class="btn ghost" id="qrClose" title="閉じる（Esc）">✕</button>
+    </div>
+    <div class="qr-main">
+      <div class="qr-code" id="qrSvg"></div>
+      <div class="qr-side">
+        <div class="qr-warn hidden" id="qrUrlWarn">⚠ iPadアプリのURLが未設定です（config.js の ipadAppUrl）。<br>
+          QRにはデータのみ（hb1:…）が入っています。iPadアプリの「貼り付け読み込み」で使ってください。</div>
+        <table class="qr-list"><thead><tr><th>順</th><th>種別</th><th>名称</th><th>座標</th></tr></thead><tbody id="qrList"></tbody></table>
+        <div class="qr-info" id="qrInfo"></div>
+        <a class="btn ipad qr-open hidden" id="qrOpen" target="_blank" rel="noopener">📱 このiPadのアプリで開く（QR読み取り不要）</a>
+        <div class="qr-text-row"><input type="text" id="qrText" readonly><button type="button" class="btn mini" id="qrCopy">コピー</button></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script src="config.js" charset="UTF-8"></script>
+<script src="app.js" charset="UTF-8"></script>
+</body>
+</html>
