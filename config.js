@@ -67,9 +67,21 @@ window.APP_CONFIG = {
 
   /* ---------- 気象（METAR / TAF） ----------
    *  救助現場に近い空港の METAR/TAF を api.met.no から取得し日本語訳を表示。
-   *  wxCaution：これ未満を ⚠注意 として色付け（シーリング ft / 視程 m）
+   *  wxCriteria：判定基準（赤・橙）。視程 visM は m、雲高 ceilingFt は ft（これ未満で該当）、
+   *              平均風速 windKt・瞬間風速 gustKt は kt（これ以上で該当）。
+   *    赤：視程5,000m未満・雲高1,000ft未満（航空法施行規則第5条：管制圏内の飛行場での離着陸の有視界気象状態）、
+   *        雷電・積乱雲・着氷・霧など、平均風速30kt／瞬間35kt以上
+   *    橙：視程8,000m未満・雲高1,500ft未満、平均風速20kt／瞬間25kt以上、降水・もや等、
+   *        lowCloudFt   500ft未満の雲（FEW・SCT を含むすべての雲層）
+   *        gustSpreadKt 瞬間風速と平均風速の差 15kt以上（突風性）
+   *        spreadC      気温と露点の差 2℃以下（霧・低い雲のおそれ）
+   *        freezingC    気温 0℃以下（着氷のおそれ。TAFは予想最低気温）
+   *    ※風の基準は運用上の目安
    */
-  wxCaution: { ceilingFt: 1000, visM: 5000 },
+  wxCriteria: {
+    red:    { visM: 5000, ceilingFt: 1000, windKt: 30, gustKt: 35 },
+    orange: { visM: 8000, ceilingFt: 1500, windKt: 20, gustKt: 25, lowCloudFt: 500, gustSpreadKt: 15, spreadC: 2, freezingC: 0 },
+  },
 
   /* ---------- iPadアプリ連携（QRコード） ----------
    *  iPadアプリ（Claudeで作成したWebアプリ）のURLを "" の中に入れてください。

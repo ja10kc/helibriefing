@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja" data-build="ipad">
+<html lang="ja">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -127,6 +127,7 @@
       <button type="button" class="btn kml" id="kmlBtn">🌏 Google Earth Pro 用 KML をダウンロード</button>
       <button type="button" class="btn ghost pc-only" id="kmlHelpBtn" title="ダウンロード後に Google Earth Pro を自動で開く設定">❓ 自動で開く設定</button>
       <button type="button" class="btn ghost" id="kmlSimpleBtn" title="地点と地表ルートのみの軽量版">KML 簡易版</button>
+      <button type="button" class="btn kml pc-only" id="aprBtn" title="救助現場の手前1NMから現場上空200ftまでのアプローチを Google Earth Pro で再生するKML">🎬 アプローチ動画</button>
       <button type="button" class="btn ipad" id="ipadQrBtn" title="救助現場までのルート（経由地・順番）をiPadアプリへ渡すQRコード">📱 iPad連携QR</button>
       <a class="btn ghost" id="geWebBtn" target="_blank" rel="noopener">🌐 ブラウザ版 Google Earth で現場を開く</a>
       <button type="button" class="btn ghost pc-only" id="mailToBtn" title="共有メールの配信先（隊員のメールアドレス）を追加・削除・編集">✉ 配信先</button>
@@ -177,7 +178,7 @@
       <div class="wx-tabs" id="wxTabs"></div>
       <div id="wxBody"></div>
       <div class="wx-note">データ：MET Norway（api.met.no、CC BY 4.0）。日本語訳は自動変換による参考訳です。原文（上段の英文）を正とし、
-        正式な気象情報は気象庁・航空気象情報で確認してください。⚠注意表示の基準は config.js の wxCaution で変更できます。</div>
+        正式な気象情報は気象庁・航空気象情報で確認してください。赤・橙の判定基準は config.js の wxCriteria で変更できます。</div>
     </div>
 
     <!-- 区間 -->
@@ -334,6 +335,39 @@
 </div>
 
 <!-- iPad連携QR -->
+<div id="apr" class="picker hidden" role="dialog" aria-modal="true">
+  <div class="qr-box apr-box">
+    <div class="picker-head">
+      <span class="picker-title">🎬 アプローチ動画（Google Earth Pro）</span>
+      <span class="picker-help">救助現場の手前 1NM から、現場上空 200ft まで降下しながら進入する映像を作ります</span>
+      <button type="button" class="btn ghost" id="aprClose" title="閉じる（Esc）">✕</button>
+    </div>
+    <div class="apr-grid">
+      <div class="apr-sec">
+        <div class="apr-h">進入の方向</div>
+        <label class="apr-opt"><input type="radio" name="aprDir" value="inbound" checked> <span>飛来方向（直前の地点 → 救助現場）</span> <b id="aprInbound"></b></label>
+        <label class="apr-opt" id="aprWindOpt"><input type="radio" name="aprDir" value="wind"> <span>風上に向かって進入</span> <b id="aprWind"></b><small id="aprWindSrc"></small></label>
+        <label class="apr-opt"><input type="radio" name="aprDir" value="manual"> <span>方位を指定</span>
+          <input type="number" id="aprManual" min="0" max="360" step="1" value="360" inputmode="numeric"> <span>°（磁方位）</span></label>
+      </div>
+      <div class="apr-sec">
+        <div class="apr-h">高度と速度</div>
+        <label class="apr-row"><span>進入開始高度（手前1NM）</span><input type="number" id="aprStartFt" min="200" max="3000" step="50" value="500"> <span>ft（救助現場の上）</span></label>
+        <div class="apr-row"><span>最終高度</span><b>200 ft</b><span>（救助現場の上空）</span></div>
+        <label class="apr-row"><span>進入速度</span><input type="range" id="aprKtR" min="20" max="140" step="5" value="60"><input type="number" id="aprKt" min="20" max="140" step="5" value="60"> <span>kt</span></label>
+        <label class="apr-row"><span>再生速度</span><select id="aprPlay"><option value="1">×1（実時間）</option><option value="2">×2</option><option value="4">×4</option><option value="8">×8</option></select></label>
+      </div>
+    </div>
+    <div class="apr-sum" id="aprSum"></div>
+    <div class="apr-terrain" id="aprTerrain"></div>
+    <div class="apr-foot">
+      <span class="apr-note">保存したKMLを Google Earth Pro で開き、左の「場所」の「アプローチ再生（ダブルクリック）」をダブルクリックすると再生します</span>
+      <button type="button" class="btn ghost" id="aprCancel">キャンセル</button>
+      <button type="button" class="btn primary" id="aprGo">🎬 KMLをダウンロード</button>
+    </div>
+  </div>
+</div>
+
 <div id="mailTo" class="picker hidden" role="dialog" aria-modal="true">
   <div class="qr-box mailto-box">
     <div class="picker-head">

@@ -2260,7 +2260,14 @@
     { id: "RJOB", name: "岡山空港",     lat: 34.757, lon: 133.855 }
   ];
   const WX_URL = "https://api.met.no/weatherapi/tafmetar/1.0/{t}.txt?icao={id}";
-  const WX_CAUTION = Object.assign({ ceilingFt: 1000, visM: 5000 }, CFG.wxCaution || {});
+  /* 気象の判定基準（赤／橙）。config.js の wxCriteria で変更可 */
+  const WXC = (() => {
+    const c = CFG.wxCriteria || {};
+    return {
+      red: Object.assign({ visM: 5000, ceilingFt: 1000, windKt: 30, gustKt: 35 }, c.red || {}),
+      org: Object.assign({ visM: 8000, ceilingFt: 1500, windKt: 20, gustKt: 25, lowCloudFt: 500, gustSpreadKt: 15, spreadC: 2, freezingC: 0 }, c.orange || {}),
+    };
+  })();
   const wxS = { st: null, list: [], sel: 0, seq: 0 };
 
   async function wxFetch(type, id) {
@@ -2329,7 +2336,8 @@
 
   // 要素群（風・視程・天気・雲・気温・気圧）を解析
   function wxElems(toks) {
-    const o = { wind: null, varw: null, vis: null, minvis: null, wx: [], clouds: [], temp: null, qnh: null, ceil: null, nsc: false, other: [] };
+    const o = { wind: null, varw: null, vis: null, minvis: null, wx: [], wxc: [], clouds: [], cb: false, tcu: false, temp: null, qnh: null, ceil: null, nsc: false, other: [],
+      windKt: null, gustKt: null, tC: null, dC: null, tMin: null, lowCloud: null, lowCloudTxt: "" };
     for (let i = 0; i < toks.length; i++) {
       const t = toks[i];
       let m;
@@ -2338,6 +2346,8 @@
         o.wind = (m[1] === "000" && sp === 0) ? "静穏" :
           (m[1] === "VRB" ? "風向不定 " : m[1] + "° ") + sp + u + (m[3] ? "（最大瞬間 " + (+m[3]) + u + "）" : "");
         o.gust = m[3] ? +m[3] : null;
+        const toKt = (v) => m[4] === "MPS" ? Math.round(v * 1.944) : v;
+        o.windKt = toKt(sp); o.gustKt = m[3] ? toKt(+m[3]) : null;
       } else if ((m = t.match(/^(\d{3})V(\d{3})$/))) o.varw = "（" + m[1] + "°〜" + m[2] + "°で変動）";
       else if (/^\d+$/.test(t) && toks[i + 1] && /^\d\/\dSM$/.test(toks[i + 1])) { const v = visM(t + " " + toks[i + 1]); i++; if (v) o.vis = v; }
       else if (visM(t)) { const v = visM(t); if (!o.vis) o.vis = v; else o.minvis = v; if (v.cavok) o.cavok = true; }
@@ -2346,18 +2356,23 @@
         const base = m[2] === "///" ? null : +m[2] * 100;
         o.clouds.push((m[1] === "VV" ? "鉛直視程 " : m[1] + " " + CLD[m[1]] + " ") + (base === null ? "（高さ不明）" : fmtNum(base, 0) + "ft") +
           (m[3] && CTYPE[m[3]] ? " " + CTYPE[m[3]] : ""));
+        if (base !== null && (o.lowCloud === null || base < o.lowCloud)) { o.lowCloud = base; o.lowCloudTxt = m[1] + " " + fmtNum(base, 0) + "ft"; }
+        if (m[3] === "CB") o.cb = true;
+        if (m[3] === "TCU") o.tcu = true;
         if ((m[1] === "BKN" || m[1] === "OVC" || m[1] === "VV") && base !== null && (o.ceil === null || base < o.ceil)) o.ceil = base;
       } else if (/^(NSC|SKC|CLR|NCD)$/.test(t)) { o.clouds.push({ NSC: "顕著な雲なし（NSC）", SKC: "雲なし（SKC）", CLR: "雲なし（CLR）", NCD: "雲の観測なし（NCD）" }[t]); o.nsc = true; }
       else if (t === "NSW") o.wx.push("顕著な天気現象の終息（NSW）");
       else if ((m = t.match(/^(M?\d{2})\/(M?\d{2})?$/))) {
         const c = (s) => s ? (s[0] === "M" ? -s.slice(1) : +s) : null;
         o.temp = c(m[1]) + "℃ ／ 露点 " + (c(m[2]) === null ? "―" : c(m[2]) + "℃");
+        o.tC = c(m[1]); o.dC = c(m[2]);
       } else if ((m = t.match(/^Q(\d{4})$/))) o.qnh = (+m[1]) + " hPa（" + (m[1] * 0.02953).toFixed(2) + " inHg）";
       else if ((m = t.match(/^A(\d{4})$/))) o.qnh = (m[1] / 100).toFixed(2) + " inHg（" + Math.round(m[1] / 100 / 0.02953) + " hPa）";
       else if ((m = t.match(/^T([XN])(M?\d{2})\/(\d{2})(\d{2})Z$/))) {
         const v = m[2][0] === "M" ? -m[2].slice(1) : +m[2];
+        if (m[1] === "N" && (o.tMin === null || v < o.tMin)) o.tMin = v;
         o.other.push((m[1] === "X" ? "最高気温 " : "最低気温 ") + v + "℃（" + jst(wxDate(+m[3], +m[4]), false) + "）");
-      } else if (wxWeather(t)) o.wx.push(wxWeather(t));
+      } else if (wxWeather(t)) { o.wx.push(wxWeather(t)); o.wxc.push(t); }
       else o.other.push(t);
     }
     if (o.cavok) o.nsc = true;
@@ -2372,13 +2387,72 @@
     if (o.other.length) a.push(o.other.join(" "));
     return a.join("　／　") || "（変化要素なし）";
   }
-  function cautionOf(o) {
-    const c = [];
-    if (o.ceil !== null && o.ceil < WX_CAUTION.ceilingFt) c.push("シーリング " + fmtNum(o.ceil, 0) + "ft");
-    if (o.vis && o.vis.m < WX_CAUTION.visM) c.push("視程 " + o.vis.ja);
-    if (o.wx.some((w) => /雷電|積乱雲|強い|霧$|ひょう|スコール/.test(w))) c.push(o.wx.join("、"));
-    if (o.clouds.some((s) => /積乱雲|塔状積雲/.test(s))) c.push("CB/TCU");
-    return c;
+  /* ---- 判定（赤・橙） ----
+   *  赤：視程 5,000m 未満、雲高 1,000ft 未満（航空法施行規則第5条：管制圏内の飛行場での離着陸の有視界気象状態）、
+   *      雷電・積乱雲・着氷・霧など、平均風速 30kt ／ 瞬間 35kt 以上
+   *  橙：視程 8,000m 未満、雲高 1,500ft 未満、平均風速 20kt ／ 瞬間 25kt 以上、降水・もや等、
+   *      500ft 未満の雲（FEW・SCT含む）、瞬間と平均の差 15kt 以上、気温と露点の差 2℃ 以下、気温 0℃ 以下
+   *  ※風の基準は運用上の目安 */
+  const VMC_NOTE = "航空法施行規則第5条：管制圏内の飛行場での離着陸の有視界気象状態";
+  const WX_RED_RE = /TS|FG|FZ|PL|GR|SQ|FC|VA|SS|DS|PO/;           // 雷電・霧・着氷性・凍雨・ひょう・スコール・竜巻・火山灰・砂じん嵐 など
+  const WX_ORG_RE = /DZ|RA|SN|SG|IC|GS|UP|SH|BR|HZ|FU|DU|SA|BL|DR/;  // 降水・もや・煙霧・ちり など
+  function wxJudge(o) {
+    const R = WXC.red, G = WXC.org, red = [], org = [], f = { vis: 0, ceil: 0, wind: 0, wx: 0, cld: 0, low: 0, temp: 0 };
+    const lv = (k, n) => { if (n > f[k]) f[k] = n; };
+    // 視程（最小視程があればそちらも判定）
+    const vm = [o.vis, o.minvis].filter(Boolean).reduce((m, v) => Math.min(m, v.m), Infinity);
+    if (vm < Infinity) {
+      const vtxt = "視程 " + (vm >= 9999 ? "10km以上" : vm >= 5000 ? (Math.floor(vm / 100) / 10) + "km" : fmtNum(vm, 0) + "m");
+      if (vm < R.visM) { red.push(vtxt + "（" + fmtNum(R.visM, 0) + "m未満）"); lv("vis", 2); }
+      else if (vm < G.visM) { org.push(vtxt + "（" + fmtNum(G.visM, 0) + "m未満）"); lv("vis", 1); }
+    }
+    // 雲高（シーリング：BKN・OVC・VV の最低高度）
+    if (o.ceil !== null) {
+      const ctxt = "雲高 " + fmtNum(o.ceil, 0) + "ft";
+      if (o.ceil < R.ceilingFt) { red.push(ctxt + "（" + fmtNum(R.ceilingFt, 0) + "ft未満）"); lv("ceil", 2); }
+      else if (o.ceil < G.ceilingFt) { org.push(ctxt + "（" + fmtNum(G.ceilingFt, 0) + "ft未満）"); lv("ceil", 1); }
+    }
+    // 風
+    if (o.windKt !== null) {
+      const w = o.windKt, g = o.gustKt;
+      const wtxt = "風 " + w + "kt" + (g ? "／瞬間 " + g + "kt" : "");
+      if (w >= R.windKt || (g !== null && g >= R.gustKt)) { red.push(wtxt + "（" + R.windKt + "kt／瞬間" + R.gustKt + "kt以上）"); lv("wind", 2); }
+      else if (w >= G.windKt || (g !== null && g >= G.gustKt)) { org.push(wtxt + "（" + G.windKt + "kt／瞬間" + G.gustKt + "kt以上）"); lv("wind", 1); }
+      // 突風性：瞬間風速と平均風速の差
+      if (g !== null && g - w >= G.gustSpreadKt && f.wind < 2) { org.push("突風性 平均" + w + "kt と瞬間" + g + "kt の差 " + (g - w) + "kt（" + G.gustSpreadKt + "kt以上）"); lv("wind", 1); }
+    }
+    // 低い雲（FEW・SCT を含むすべての雲層。シーリングで赤になっている同じ雲は除く）
+    if (o.lowCloud !== null && o.lowCloud < G.lowCloudFt && !(f.ceil === 2 && o.ceil === o.lowCloud)) {
+      org.push("低い雲 " + o.lowCloudTxt + "（" + fmtNum(G.lowCloudFt, 0) + "ft未満）"); lv("low", 1);
+    }
+    // 気温と露点の差（霧・低い雲のおそれ）
+    if (o.tC !== null && o.dC !== null && o.tC - o.dC <= G.spreadC) {
+      org.push("気温と露点の差 " + (Math.round((o.tC - o.dC) * 10) / 10) + "℃（" + G.spreadC + "℃以下）霧・低い雲が発生しやすい"); lv("temp", 1);
+    }
+    // 着氷のおそれ（気温。TAFは予想最低気温）
+    if (o.tC !== null && o.tC <= G.freezingC) { org.push("気温 " + o.tC + "℃（" + G.freezingC + "℃以下）"); lv("temp", 1); }
+    if (o.tMin !== null && o.tMin <= G.freezingC) { org.push("予想最低気温 " + o.tMin + "℃（" + G.freezingC + "℃以下）"); lv("temp", 1); }
+    // 天気現象（直前まで＝RE は1段軽く）
+    const wr = [], wo = [];
+    o.wxc.forEach((c, i) => {
+      const body = c.replace(/^(\+|-|VC|RE)/, ""), re = /^RE/.test(c);
+      if (WX_RED_RE.test(body) && !re) wr.push(o.wx[i]);
+      else if (WX_RED_RE.test(body) || WX_ORG_RE.test(body)) wo.push(o.wx[i]);
+    });
+    if (wr.length) { red.push(wr.join("、")); lv("wx", 2); }
+    if (wo.length) { org.push(wo.join("、")); lv("wx", wr.length ? 2 : 1); }
+    // 雲の種類
+    if (o.cb) { red.push("積乱雲（CB）"); lv("cld", 2); }
+    if (o.tcu) { org.push("塔状積雲（TCU）"); lv("cld", 1); }
+    return { lv: red.length ? 2 : org.length ? 1 : 0, red, org, f };
+  }
+  const LV_CLS = ["", "warn", "bad"];
+  function wxCriteriaHtml() {
+    const R = WXC.red, G = WXC.org;
+    return '<div class="wx-crit"><b>判定基準</b>　' +
+      '<span class="wx-crit-r">赤</span>視程 ' + fmtNum(R.visM, 0) + "m 未満・雲高 " + fmtNum(R.ceilingFt, 0) + "ft 未満（" + VMC_NOTE + "）、雷電・積乱雲・着氷・霧など、平均風速 " + R.windKt + "kt／瞬間 " + R.gustKt + "kt 以上　" +
+      '<span class="wx-crit-o">橙</span>視程 ' + fmtNum(G.visM, 0) + "m 未満・雲高 " + fmtNum(G.ceilingFt, 0) + "ft 未満、平均風速 " + G.windKt + "kt／瞬間 " + G.gustKt + "kt 以上、降水・もや等、" + fmtNum(G.lowCloudFt, 0) + "ft 未満の雲（FEW・SCT含む）、瞬間と平均の差 " + G.gustSpreadKt + "kt 以上、気温と露点の差 " + G.spreadC + "℃ 以下、気温 " + G.freezingC + "℃ 以下" +
+      "　<span class=\"muted\">※風の基準は運用上の目安</span></div>";
   }
 
   // ---- METAR ----
@@ -2462,8 +2536,8 @@
       else if ((mm = g.k.match(/^FM(\d{2})(\d{2})(\d{2})$/))) head = jst(wxDate(+mm[1], +mm[2], +mm[3])) + " 以降（FM）";
       else if ((mm = g.k.match(/^PROB(\d{2})( TEMPO)?$/))) head = range + " 確率" + mm[1] + "%" + (mm[2] ? "で一時的に" : "") + "（" + g.k + "）";
       const o = wxElems(toks2);
-      return { head, k: g.k, o, line: elemsLine(o), caution: cautionOf(o) };
-    }).concat(temps.length ? [{ head: "予想気温", k: "T", line: wxElems(temps).other.join("　"), caution: [] }] : []) };
+      return { head, k: g.k, o, line: elemsLine(o), j: wxJudge(o) };
+    }).concat(temps.length ? [{ head: "予想気温", k: "T", line: wxElems(temps).other.join("　"), j: wxJudge(wxElems(temps)) }] : []) };
   }
 
   // ---- 取得と表示 ----
@@ -2495,24 +2569,27 @@
     if (wxS.state === "nodata") { tabs.innerHTML = ""; box.innerHTML = '<div class="wx-ng">近くの空港の METAR がありません</div>'; return; }
     tabs.innerHTML = wxS.list.map((s, i) =>
       '<button type="button" class="wx-tab' + (i === wxS.sel ? " on" : "") + '" data-i="' + i + '"><b>' + s.id + "</b> " + esc(s.name) +
+      ((L) => L === 2 ? '<span class="wx-tab-lv r">赤</span>' : L === 1 ? '<span class="wx-tab-lv o">橙</span>' : "")(s.metar ? wxJudge(s.metar.o).lv : 0) +
       '<span class="wx-dist">現場から ' + fmtBrg(s.brg) + " " + fmtNum(s.km / KM_PER_NM, 1) + "NM</span></button>").join("");
     const s = wxS.list[wxS.sel];
     const M = s.metar, o = M.o, now = Date.now();
     const age = M.time ? Math.round((now - M.time) / 60000) : null;
-    const caution = cautionOf(o);
+    const J = wxJudge(o), F = J.f;
     const row = (k, v, cls) => v ? '<tr' + (cls ? ' class="' + cls + '"' : "") + "><th>" + k + "</th><td>" + v + "</td></tr>" : "";
     let h = '<div class="wx-grid"><div class="wx-col">' +
       '<div class="wx-h">METAR（定時観測）　<span class="muted">' + jst(M.time) + " JST 観測" + (age !== null ? "（" + age + "分前）" : "") + "</span>" +
       (age !== null && age > 90 ? ' <span class="wx-warn">⚠ 古い観測</span>' : "") + "</div>" +
       '<div class="wx-raw">' + esc(M.raw) + "</div>" +
-      (caution.length ? '<div class="wx-caution">⚠ 注意：' + esc(caution.join("、")) + "</div>" : "") +
+      (J.red.length ? '<div class="wx-bad">⛔ 赤：' + esc(J.red.join("、")) + ((F.vis === 2 || F.ceil === 2) ? "<small>視程・雲高：有視界気象状態に満たない（" + VMC_NOTE + "）</small>" : "") + "</div>" : "") +
+      (J.org.length ? '<div class="wx-caution">⚠ 橙：' + esc(J.org.join("、")) + "</div>" : "") +
+      (!J.lv ? '<div class="wx-ok">基準に該当なし</div>' : "") +
       '<table class="wx-tbl">' +
-        row("風", (o.wind || "―") + (o.varw || ""), o.gust ? "warn" : "") +
-        row("視程", o.vis ? o.vis.ja + (o.minvis ? "　最小 " + o.minvis.ja : "") : "―", o.vis && o.vis.m < WX_CAUTION.visM ? "warn" : "") +
-        row("天気", o.wx.length ? o.wx.join("、") : (o.cavok ? "なし" : "特記なし")) +
-        row("雲", o.cavok ? "CAVOK（5,000ft未満の雲なし）" : (o.clouds.length ? o.clouds.join("<br>") : "―")) +
-        row("シーリング", o.ceil !== null ? fmtNum(o.ceil, 0) + " ft" : "なし（BKN以上の雲なし）", o.ceil !== null && o.ceil < WX_CAUTION.ceilingFt ? "warn" : "") +
-        row("気温", o.temp || "―") +
+        row("風", (o.wind || "―") + (o.varw || ""), LV_CLS[F.wind]) +
+        row("視程", o.vis ? o.vis.ja + (o.minvis ? "　最小 " + o.minvis.ja : "") : "―", LV_CLS[F.vis]) +
+        row("天気", o.wx.length ? o.wx.join("、") : (o.cavok ? "なし" : "特記なし"), LV_CLS[F.wx]) +
+        row("雲", o.cavok ? "CAVOK（5,000ft未満の雲なし）" : (o.clouds.length ? o.clouds.join("<br>") : "―"), LV_CLS[Math.max(F.cld, F.low)]) +
+        row("シーリング", o.ceil !== null ? fmtNum(o.ceil, 0) + " ft" : "なし（BKN以上の雲なし）", LV_CLS[F.ceil]) +
+        row("気温", o.temp || "―", LV_CLS[F.temp]) +
         row("QNH", o.qnh || "―") +
         row("傾向", trendJa(M.trend)) +
         row("その他", o.other.length ? esc(o.other.join(" ")) : "") +
@@ -2529,15 +2606,17 @@
         '<div class="wx-sub">有効期間 ' + jst(T.from, false) + " 〜 " + jst(T.to, false) + "（JST）</div>" +
         '<div class="wx-raw">' + esc(T.raw) + "</div>" +
         '<table class="wx-tbl taf">' + T.groups.map((g) =>
-          "<tr" + (g.caution.length ? ' class="warn"' : "") + "><th>" + esc(g.head) + "</th><td>" + esc(g.line) + "</td></tr>").join("") + "</table>";
+          "<tr" + (g.j.lv ? ' class="' + LV_CLS[g.j.lv] + '"' : "") + "><th>" + esc(g.head) + "</th><td>" + esc(g.line) +
+          (g.j.red.length ? '<span class="wx-tag r">赤：' + esc(g.j.red.join("、")) + "</span>" : "") +
+          (g.j.org.length ? '<span class="wx-tag o">橙：' + esc(g.j.org.join("、")) + "</span>" : "") + "</td></tr>").join("") + "</table>";
     }
-    h += "</div></div>";
+    h += "</div></div>" + wxCriteriaHtml();
     // 過去数時間の推移（風・視程・シーリング）
     const hist = (s.metars || []).slice(-6).map(parseMetar);
     if (hist.length > 1) {
-      h += '<div class="wx-h" style="margin-top:12px">直近の推移（' + s.id + "）</div><table class=\"wx-hist\"><tr><th>JST</th><th>風</th><th>視程</th><th>天気</th><th>シーリング</th><th>QNH</th></tr>" +
-        hist.reverse().map((p) => "<tr><td>" + jst(p.time).replace(/^\d+日/, "") + "</td><td>" + esc((p.o.wind || "―") + (p.o.varw || "")) + "</td><td>" + esc(p.o.vis ? p.o.vis.ja.replace(/（.*$/, "") : "―") +
-          "</td><td>" + esc(p.o.wx.join("、") || "―") + "</td><td>" + (p.o.ceil !== null ? fmtNum(p.o.ceil, 0) + "ft" : "―") + "</td><td>" + esc((p.o.qnh || "―").replace(/（.*$/, "")) + "</td></tr>").join("") + "</table>";
+      h += '<div class="wx-h" style="margin-top:12px">直近の推移（' + s.id + "）</div><table class=\"wx-hist\"><tr><th>JST</th><th>風</th><th>視程</th><th>天気</th><th>シーリング</th><th>気温/露点</th><th>QNH</th></tr>" +
+        hist.reverse().map((p) => { const q = wxJudge(p.o).f, td = (n) => "<td" + (n ? ' class="' + LV_CLS[n] + '"' : "") + ">"; return "<tr><td>" + jst(p.time).replace(/^\d+日/, "") + "</td>" + td(q.wind) + esc((p.o.wind || "―") + (p.o.varw || "")) + "</td>" + td(q.vis) + esc(p.o.vis ? p.o.vis.ja.replace(/（.*$/, "") : "―") +
+          "</td>" + td(Math.max(q.wx, q.cld)) + esc(p.o.wx.join("、") || "―") + "</td>" + td(Math.max(q.ceil, q.low)) + (p.o.ceil !== null ? fmtNum(p.o.ceil, 0) + "ft" : "―") + "</td>" + td(q.temp) + (p.o.tC !== null ? p.o.tC + "/" + (p.o.dC === null ? "―" : p.o.dC) + "℃" : "―") + "</td><td>" + esc((p.o.qnh || "―").replace(/（.*$/, "")) + "</td></tr>"; }).join("") + "</table>";
     }
     box.innerHTML = h;
   }
@@ -3050,14 +3129,15 @@
     // 時刻目盛（重なる時刻は下の段へ、最大3段）
     const bw = D.bw || 800, TW = 118, SP = 10, ms = [];
     [0].concat(marks, [limit]).sort((a, b) => a - b).forEach((m) => { if (!ms.some((x) => Math.abs(x - m) < 0.01)) ms.push(m); });
+    // 時刻は上下2段に交互に並べる（見やすさのため常に2段）。それでも重なるときは空いている段（最大3段）へ
     const rowEnd = []; let axis = "", rows = 1;
-    ms.forEach((m) => {
+    ms.forEach((m, idx) => {
       const pp = pct(m), x = pp / 100 * bw;
       const al = x < TW / 2 ? "first" : x > bw - TW / 2 ? "last" : "";
       const x0 = al === "first" ? x : al === "last" ? x - TW : x - TW / 2;
-      let r = 0;
-      while (r < 3 && rowEnd[r] != null && rowEnd[r] + SP > x0) r++;
-      if (r >= 3) r = 2;
+      const free = (k) => rowEnd[k] == null || rowEnd[k] + SP <= x0;
+      let r = idx % 2;
+      if (!free(r)) { r = [0, 1, 2].find(free); if (r === undefined) r = 2; }
       rowEnd[r] = x0 + TW; rows = Math.max(rows, r + 1);
       axis += '<span class="tl-tick' + (al ? " " + al : "") + (m === limit ? " lim" + (spare < 0 ? " bad" : "") : "") + '" style="left:' + pp + "%;top:" + (r * 48 + 6) + "px;--up:" + (r * 48 + 10) + 'px">' +
         hm(at(m, m !== limit && m !== 0)) + "</span>";
@@ -3414,7 +3494,163 @@
   }
   $("shareBtn").addEventListener("click", shareBuild);
 
+
+  /* ------------------------------------------------------------------
+   *  アプローチ動画（🎬）：Google Earth Pro の「ツアー」（gx:Tour）入りKML
+   *   救助現場の手前 1NM（進入開始高度、救助現場の上 AGL）→ 救助現場上空 200ft まで一定の角度で降下
+   *   進入方向：飛来方向／風上に向かって（現場の地上付近の風）／方位を指定（磁方位）
+   *   速度：進入速度（kt）と再生速度（倍速）で再生時間が変わる
+   * ------------------------------------------------------------------ */
+  const APR_NM = 1, APR_END_FT = 200, APR_KEY = "heliBriefing.approach.v1";
+  const toMag = (t) => (t - CFG.magneticVariation + 360) % 360;
+  const toTrue = (m) => (m + CFG.magneticVariation + 360) % 360;
+  const brg3 = (d) => String(Math.round(((d % 360) + 360) % 360) || 360).padStart(3, "0") + "°";
+  let aprTerrainSeq = 0;
+  function aprWindInfo(st) {
+    const w = st.wind;
+    if (w && w.state === "done") {
+      if (w.ms && w.ms.ok && w.ms.r.sfc && w.ms.r.sfc.kt >= 0.5) return { dir: w.ms.r.sfc.dir, kt: w.ms.r.sfc.kt, src: "Open-Meteo（気象庁MSM）地上付近の予報" };
+      if (w.am && w.am.ok && !w.am.r.calm) return { dir: w.am.r.dir, kt: w.am.r.kt, src: "アメダス「" + w.am.r.st.name + "」実測" };
+    }
+    return null;
+  }
+  function aprInboundTrue(st) {
+    const pts = st.legs[0].pts, prev = pts[pts.length - 2];
+    return bearing(prev, st.site);
+  }
+  // 選んだ条件から進入の針路（真方位）
+  function aprCourse(st) {
+    const mode = (document.querySelector('input[name="aprDir"]:checked') || {}).value || "inbound";
+    if (mode === "wind") { const w = aprWindInfo(st); if (w) return { mode, crs: w.dir, label: "風上に向かって" }; }
+    if (mode === "manual") { const m = +$("aprManual").value; if (isFinite(m)) return { mode, crs: toTrue(m % 360), label: "指定方位" }; }
+    return { mode: "inbound", crs: aprInboundTrue(st), label: "飛来方向" };
+  }
+  function aprParams(st) {
+    const c = aprCourse(st);
+    const startFt = Math.max(APR_END_FT, Math.min(3000, +$("aprStartFt").value || 500));
+    const kt = Math.max(20, Math.min(140, +$("aprKt").value || 60));
+    const play = +$("aprPlay").value || 1;
+    const siteM = st.elev.site && st.elev.site.ok ? st.elev.site.m : null;
+    const start = destPoint(st.site, (c.crs + 180) % 360, APR_NM * KM_PER_NM);
+    const sec = APR_NM / kt * 3600;
+    return { c, startFt, kt, play, siteM, start, sec, fpm: (startFt - APR_END_FT) / (sec / 60), deg: Math.atan2((startFt - APR_END_FT) * 0.3048, APR_NM * 1852) * 180 / Math.PI };
+  }
+  function aprUpdate() {
+    const st = state; if (!st) return;
+    const P = aprParams(st);
+    const mmss = (s) => Math.floor(s / 60) + "分" + pad2(Math.round(s % 60)) + "秒";
+    $("aprSum").innerHTML = "進入針路 <b>" + brg3(toMag(P.c.crs)) + "M</b>（" + P.c.label + "、真方位 " + brg3(P.c.crs) + "）　開始点：救助現場の <b>" + brg3(toMag((P.c.crs + 180) % 360)) + "M・1.0NM</b><br>" +
+      "高度 <b>" + P.startFt + "ft → " + APR_END_FT + "ft</b>（救助現場の上）　降下角 約<b>" + P.deg.toFixed(1) + "°</b>　降下率 約<b>" + Math.round(P.fpm) + "ft/min</b><br>" +
+      "所要 <b>" + mmss(P.sec) + "</b>（" + P.kt + "kt）　再生 <b>" + mmss(P.sec / P.play) + "</b>（×" + P.play + "）" +
+      (P.siteM === null ? '<br><span class="bad">⚠ 救助現場の標高を取得できていません。高度は標高0mとして作ります</span>' : "　救助現場の標高 " + fmtNum(P.siteM * FT_PER_M, 0) + "ft");
+    aprTerrainCheck(st, P);
+  }
+  // 進入経路の下の地形（国土地理院の標高）を調べ、カメラ高度との差を表示
+  async function aprTerrainCheck(st, P) {
+    const my = ++aprTerrainSeq, box = $("aprTerrain");
+    if (P.siteM === null) { box.innerHTML = ""; return; }
+    box.innerHTML = '<span class="muted">経路の下の地形を確認中…</span>';
+    const N = 10, pts = [];
+    for (let i = 0; i < N; i++) {
+      const f = i / N;     // 0=開始点
+      const p = destPoint(st.site, (P.c.crs + 180) % 360, APR_NM * KM_PER_NM * (1 - f));
+      pts.push({ p, f, alt: P.siteM + (P.startFt + (APR_END_FT - P.startFt) * f) * 0.3048, nm: APR_NM * (1 - f) });
+    }
+    const es = await Promise.all(pts.map((q) => getElevation(q.p).catch(() => ({ ok: false }))));
+    if (my !== aprTerrainSeq) return;
+    let worst = null, ng = 0;
+    pts.forEach((q, i) => {
+      if (!es[i] || !es[i].ok) { ng++; return; }
+      const clr = (q.alt - es[i].m) * FT_PER_M;
+      if (!worst || clr < worst.clr) worst = { clr, nm: q.nm, gnd: es[i].m * FT_PER_M };
+    });
+    if (!worst) { box.innerHTML = '<span class="muted">経路の下の地形を確認できませんでした（オフライン等）</span>'; return; }
+    box.innerHTML = worst.clr < 100
+      ? '<span class="bad">⚠ 救助現場の手前 ' + worst.nm.toFixed(1) + "NM 付近で地表との差が " + Math.round(worst.clr) + "ft しかありません（地表 標高 " + Math.round(worst.gnd) + "ft）。進入方向か開始高度を見直してください</span>"
+      : '<span class="ok">経路の下の地形との差：最小 ' + Math.round(worst.clr) + "ft（手前 " + worst.nm.toFixed(1) + "NM 付近）</span>";
+    if (ng) box.innerHTML += '<span class="muted">（' + ng + "地点は標高を取得できず）</span>";
+  }
+  function aprOpen() {
+    const st = state; if (!st) return;
+    blurAll();
+    try { const s = JSON.parse(localStorage.getItem(APR_KEY) || "{}");
+      if (s.dir) { const r = document.querySelector('input[name="aprDir"][value="' + s.dir + '"]'); if (r) r.checked = true; }
+      if (s.manual) $("aprManual").value = s.manual; if (s.startFt) $("aprStartFt").value = s.startFt;
+      if (s.kt) { $("aprKt").value = s.kt; $("aprKtR").value = s.kt; } if (s.play) $("aprPlay").value = s.play;
+    } catch (e) { /* 保存値なし */ }
+    $("aprInbound").textContent = brg3(toMag(aprInboundTrue(st))) + "M";
+    const w = aprWindInfo(st), wo = $("aprWindOpt"), wr = wo.querySelector("input");
+    wr.disabled = !w; wo.classList.toggle("disabled", !w);
+    $("aprWind").textContent = w ? brg3(toMag(w.dir)) + "M" : "";
+    $("aprWindSrc").textContent = w ? "風 " + brg3(w.dir) + "（真方位）" + Math.round(w.kt) + "kt から ／ " + w.src : "風の情報がありません（取得中・取得不可・静穏）";
+    if (!w && wr.checked) document.querySelector('input[name="aprDir"][value="inbound"]').checked = true;
+    $("apr").classList.remove("hidden");
+    aprUpdate();
+  }
+  const aprClose = () => $("apr").classList.add("hidden");
+  function aprSaveUi() {
+    try { localStorage.setItem(APR_KEY, JSON.stringify({ dir: (document.querySelector('input[name="aprDir"]:checked') || {}).value,
+      manual: $("aprManual").value, startFt: $("aprStartFt").value, kt: $("aprKt").value, play: $("aprPlay").value })); } catch (e) { /* 保存できなくても続行 */ }
+  }
+  function buildApproachKml(st, P) {
+    const siteM = P.siteM === null ? 0 : P.siteM, ft2m = 0.3048, rev = (P.c.crs + 180) % 360;
+    const N = 24, keys = [];
+    for (let i = 0; i <= N; i++) {
+      const f = i / N, distKm = APR_NM * KM_PER_NM * (1 - f);
+      const p = f < 1 ? destPoint(st.site, rev, distKm) : { lat: st.site.lat, lon: st.site.lon };
+      const altM = siteM + (P.startFt + (APR_END_FT - P.startFt) * f) * ft2m;
+      // 救助現場を見続ける向き（現場に近づくほど下を向く）
+      const down = Math.atan2(altM - siteM, distKm * 1000) * 180 / Math.PI;
+      const tilt = Math.max(12, Math.min(84, 90 - down - 4));
+      keys.push({ p, altM, tilt, distKm });
+    }
+    const n6 = (v) => v.toFixed(6), n1 = (v) => v.toFixed(1);
+    const cam = (k) => "<Camera><longitude>" + n6(k.p.lon) + "</longitude><latitude>" + n6(k.p.lat) + "</latitude><altitude>" + n1(k.altM) +
+      "</altitude><heading>" + n1(P.c.crs) + "</heading><tilt>" + n1(k.tilt) + "</tilt><roll>0</roll><altitudeMode>absolute</altitudeMode></Camera>";
+    const segSec = (P.sec / N) / P.play;
+    let pl = "<gx:FlyTo><gx:duration>4</gx:duration><gx:flyToMode>bounce</gx:flyToMode>" + cam(keys[0]) + "</gx:FlyTo><gx:Wait><gx:duration>1.5</gx:duration></gx:Wait>";
+    for (let i = 1; i <= N; i++) pl += "<gx:FlyTo><gx:duration>" + segSec.toFixed(2) + "</gx:duration><gx:flyToMode>smooth</gx:flyToMode>" + cam(keys[i]) + "</gx:FlyTo>";
+    pl += "<gx:Wait><gx:duration>5</gx:duration></gx:Wait>";
+    const siteName = esc(kmlSafe((siteMeta && siteMeta.name) || "救助現場"));
+    const desc = esc(kmlSafe("進入針路 " + brg3(toMag(P.c.crs)) + "M（" + P.c.label + "）／高度 " + P.startFt + "ft→" + APR_END_FT + "ft（救助現場の上）／" + P.kt + "kt／再生×" + P.play));
+    const line = keys.map((k) => n6(k.p.lon) + "," + n6(k.p.lat) + "," + n1(k.altM)).join(" ");
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2"><Document>' +
+      "<name>アプローチ " + siteName + "</name><open>1</open><description>" + desc + "</description>" +
+      '<Style id="apr"><LineStyle><color>ff00d6ff</color><width>4</width></LineStyle><PolyStyle><color>4000d6ff</color></PolyStyle></Style>' +
+      pinStyle("site", "ff303bff", 1.3) + pinStyle("start", "ff58d130", 1.1) +
+      "<gx:Tour><name>アプローチ再生（ダブルクリック）</name><description>" + desc + "</description><gx:Playlist>" + pl + "</gx:Playlist></gx:Tour>" +
+      "<Placemark><name>" + siteName + "</name><styleUrl>#site</styleUrl><Point><coordinates>" + n6(st.site.lon) + "," + n6(st.site.lat) + ",0</coordinates></Point></Placemark>" +
+      "<Placemark><name>進入開始 1NM " + P.startFt + "ft</name><styleUrl>#start</styleUrl><Point><altitudeMode>absolute</altitudeMode><coordinates>" +
+        n6(keys[0].p.lon) + "," + n6(keys[0].p.lat) + "," + n1(keys[0].altM) + "</coordinates></Point></Placemark>" +
+      "<Placemark><name>進入経路</name><styleUrl>#apr</styleUrl><LineString><extrude>1</extrude><tessellate>0</tessellate><altitudeMode>absolute</altitudeMode><coordinates>" + line +
+      "</coordinates></LineString></Placemark></Document></kml>";
+  }
+  function aprDownload() {
+    const st = state; if (!st) return;
+    aprSaveUi();
+    const P = aprParams(st), kml = buildApproachKml(st, P);
+    const d = new Date(), ts = d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + "_" + pad2(d.getHours()) + pad2(d.getMinutes());
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([kml], { type: "application/vnd.google-earth.kml+xml" }));
+    a.download = "approach_" + ts + "_" + Math.round(toMag(P.c.crs)) + "M.kml";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    aprClose();
+    toast("アプローチのKMLを保存しました。Google Earth Pro の「場所」の「アプローチ再生（ダブルクリック）」をダブルクリックすると再生します");
+  }
+  $("aprBtn").addEventListener("click", aprOpen);
+  $("aprClose").addEventListener("click", aprClose);
+  $("aprCancel").addEventListener("click", aprClose);
+  $("aprGo").addEventListener("click", aprDownload);
+  $("apr").addEventListener("click", (e) => { if (e.target.id === "apr") aprClose(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("apr").classList.contains("hidden")) aprClose(); });
+  $("apr").addEventListener("change", (e) => { if (e.target.id === "aprManual") { const r = document.querySelector('input[name="aprDir"][value="manual"]'); r.checked = true; } aprUpdate(); });
+  $("aprManual").addEventListener("input", () => { document.querySelector('input[name="aprDir"][value="manual"]').checked = true; aprUpdate(); });
+  $("aprStartFt").addEventListener("input", aprUpdate);
+  $("aprKtR").addEventListener("input", () => { $("aprKt").value = $("aprKtR").value; aprUpdate(); });
+  $("aprKt").addEventListener("input", () => { $("aprKtR").value = $("aprKt").value; aprUpdate(); });
+
   // テスト用に公開
-  window.__briefing = { parseCoord, fmtDMS, distKm, bearing, parseMetar, parseTaf, elemsLine, buildIpadPayload: () => buildIpadPayload(state), QR };
+  window.__briefing = { parseCoord, fmtDMS, distKm, bearing, parseMetar, parseTaf, elemsLine, wxJudge, buildIpadPayload: () => buildIpadPayload(state), QR };
   focusPC($("siteInput"));
 })();
