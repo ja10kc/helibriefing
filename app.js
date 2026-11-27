@@ -367,11 +367,30 @@
     return { close, run };
   }
 
-  // 救助現場の名称検索（山名・地名・登山口・施設名・住所など。登録済みの経由地プリセットも対象）
+  /* ---------- 登録地点（ウェイポイント） ----------
+   *  共通：config.js の waypoints（全端末で共通）
+   *  この端末：地図指定画面の「★ この地点を登録」で保存（この端末のブラウザ内に保存）
+   */
+  const REG_KEY = "heliBriefing.regPoints.v1";
+  function regLocal() {
+    try { const a = JSON.parse(localStorage.getItem(REG_KEY) || "[]"); return Array.isArray(a) ? a.filter((w) => w && isFinite(w.lat) && isFinite(w.lon) && w.name) : []; }
+    catch (e) { return []; }
+  }
+  function regSaveLocal(a) {
+    try { localStorage.setItem(REG_KEY, JSON.stringify(a)); return true; } catch (e) { return false; }
+  }
+  function regAll() {
+    return (CFG.waypoints || []).filter((w) => w && isFinite(w.lat) && isFinite(w.lon))
+      .map((w, i) => Object.assign({}, w, { shared: true, key: "c" + i }))
+      .concat(regLocal().map((w, i) => Object.assign({}, w, { shared: false, key: "l" + i })));
+  }
+  const regTag = (w) => w.shared ? '<span class="dest-tag dp">登録地点</span>' : '<span class="dest-tag reg-l">この端末</span>';
+
+  // 救助現場の名称検索（山名・地名・登山口・施設名・住所など。登録地点も対象）
   let siteMeta = null;   // {name, src, coordText}：検索で選んだ地点名（座標を書き換えたら解除）
   makePlaceSearch({
     input: $("siteSearch"), box: $("siteResults"), localLabel: "登録地点",
-    local: (nq) => (CFG.waypoints || []).map((w) => Object.assign({ src: "preset", tag: '<span class="dest-tag dp">登録地点</span>' }, w))
+    local: (nq) => regAll().map((w) => Object.assign({ src: "preset", tag: regTag(w) }, w))
       .filter((w) => normJ(w.name + " " + (w.kana || "")).includes(nq)),
     onPick: (it) => {
       $("siteInput").value = coordText(it.lat, it.lon);
@@ -402,18 +421,20 @@
     const list = $("wpList" + sec);
     const row = document.createElement("div");
     row.className = "wp-row";
-    const presets = CFG.waypoints || [];
+    let presets = regAll();
+    const presetOpts = () => '<option value="">― 登録地点から選択 ―</option>' +
+      presets.map((w, i) => '<option value="' + i + '">' + (w.shared ? "" : "［この端末］") + esc(w.name) + "</option>").join("");
     row.innerHTML =
       '<span class="wp-no"></span>' +
-      '<input type="text" class="wp-name" placeholder="名称(任意)" autocomplete="off">' +
+      '<span class="dest-search wp-name-wrap"><input type="text" class="wp-name" placeholder="🔍 名称（入力で検索）" autocomplete="off" spellcheck="false">' +
+        '<span class="dest-results hidden" role="listbox"></span></span>' +
       '<input type="text" class="wp-coord" placeholder="経由地の座標（DD / DMS どちらでも）" autocomplete="off" spellcheck="false">' +
       '<span class="wp-btns">' +
         '<button type="button" class="btn mini map-pick" data-act="map" title="地図で指定">🗺</button>' +
         '<button type="button" class="btn mini" data-act="up" title="上へ">▲</button>' +
         '<button type="button" class="btn mini" data-act="down" title="下へ">▼</button>' +
         '<button type="button" class="btn mini" data-act="del" title="削除">✕</button></span>' +
-      (presets.length ? '<select class="wp-preset"><option value="">― 経由地プリセットから選択 ―</option>' +
-        presets.map((w, i) => '<option value="' + i + '">' + esc(w.name) + "</option>").join("") + "</select>" : "") +
+      '<select class="wp-preset' + (presets.length ? "" : " hidden") + '">' + presetOpts() + "</select>" +
       '<div class="parse-hint"></div>';
     const nameI = row.querySelector(".wp-name"), coordI = row.querySelector(".wp-coord");
     const hintEl = row.querySelector(".parse-hint");
@@ -423,7 +444,15 @@
       if (r.empty) hintEl.textContent = "（座標が空欄の行は無視されます）";
     };
     coordI.addEventListener("input", upd);
+    // 経由地の名称検索（登録地点＋国土地理院の地名・施設名・住所）。選ぶと座標も入る。選ばずに入力した名前はそのまま名称になる
+    makePlaceSearch({
+      input: nameI, box: row.querySelector(".wp-name-wrap .dest-results"), localLabel: "登録地点",
+      local: (nq) => regAll().map((w) => Object.assign({ src: "preset", tag: regTag(w) }, w))
+        .filter((w) => normJ(w.name + " " + (w.kana || "")).includes(nq)),
+      onPick: (it) => { coordI.value = coordText(it.lat, it.lon); upd(); }
+    });
     const ps = row.querySelector(".wp-preset");
+    row.refreshPresets = () => { presets = regAll(); ps.innerHTML = presetOpts(); ps.classList.toggle("hidden", !presets.length); };
     if (ps) ps.addEventListener("change", () => {
       if (ps.value === "") return;
       const w = presets[+ps.value];
@@ -507,7 +536,8 @@
   function updateHints() {
     const s = parseCoord($("siteInput").value), h = parseCoord($("hospInput").value);
     hint($("siteHint"), s);
-    $("siteName").textContent = (!s.empty && siteMeta) ? "検索した地点：" + siteMeta.name + "（目安の位置です。必要に応じて「🗺 地図で指定」で微調整）" : "";
+    $("siteName").textContent = (!s.empty && siteMeta) ? (siteMeta.src === "preset" ? "登録地点：" + siteMeta.name
+      : "検索した地点：" + siteMeta.name + "（目安の位置です。必要に応じて「🗺 地図で指定」で微調整）") : "";
     hint($("hospHint"), h);
     if (h.empty) { $("hospHint").textContent = "搬送先未定 → 現場直行モード"; }
     $("destName").textContent = h.empty ? "" : destMeta ? "搬送先：" + (destMeta.type === "geo" ? "" : typeLabel(destMeta) + "　") +
@@ -518,7 +548,7 @@
     const retNm = (dep.isBase || getRetMode() === "base") ? "空港" : "出発地";
     tag.textContent = h.empty ? "モード A：現場直行（" + depNm + "→現場）" : "モード B：3地点周回（" + depNm + "→現場→搬送先→" + retNm + "）";
     document.querySelectorAll('.wp-group[data-sec="2"],.wp-group[data-sec="3"]').forEach((g) => {
-      g.classList.toggle("disabled", h.empty);
+      g.classList.toggle("disabled", !!h.empty);
       g.title = h.empty ? "搬送先を入力すると使えます" : "";
     });
   }
@@ -630,7 +660,7 @@
     loadWx(state);
     loadSiteWind(state);
 
-    if ($("autoKml").checked) downloadKml();
+    if ($("autoKml").checked && document.documentElement.dataset.build !== "ipad") downloadKml();
   }
 
   /* ------------------------------------------------------------------
@@ -982,6 +1012,9 @@
       if (pts.size === 1) {
         const v = h.get(), q = rel(e);
         drag = { x: q.x, y: q.y, cx: v.cx, cy: v.cy, moved: false, type: e.pointerType };
+        // 線や印の上から始めた操作は、地図の移動ではなく編集（h.grab が処理を返したとき）
+        const g = h.grab ? h.grab(q.x, q.y, e.pointerType) : null;
+        if (g) drag.grab = g;
       } else if (pts.size === 2) {
         drag = null;                                  // 2本目の指でピンチに切替
         pinch = { d: pinchInfo().d };
@@ -1000,6 +1033,7 @@
       const q = rel(e), dx = q.x - drag.x, dy = q.y - drag.y;
       if (!drag.moved && Math.hypot(dx, dy) < 6) return;
       drag.moved = true; box.classList.add("dragging");
+      if (drag.grab) { drag.grab.move(q.x, q.y); return; }
       h.pan(drag.cx - dx, drag.cy - dy);
     });
     const end = (e, cancel) => {
@@ -1009,6 +1043,7 @@
       if (pinch) { if (pts.size < 2) pinch = null; drag = null; return; }   // ピンチ後はタップ扱いしない
       if (!drag) return;
       const d = drag; drag = null;
+      if (d.grab) { const q = rel(e); d.grab.end(q.x, q.y, d.moved && !cancel); if (d.moved || cancel) return; }
       if (cancel || d.moved) return;
       const now = Date.now();
       const isTouch = d.type !== "mouse";
@@ -1696,7 +1731,10 @@
     blurAll();                 // 開く前にキーボードを閉じる
     initPicker();
     pk.input = opt.input;
-    pk.sel = null;
+    pk.sel = null; pk.selReg = null;
+    pk.reg = regAll();
+    pkRegFormShow(false);
+    pkRegList();
     $("pkTitle").textContent = opt.title;
     $("pkOk").disabled = true;
     $("pkDms").textContent = "― 地点未指定 ―";
@@ -1750,11 +1788,13 @@
     $("picker").addEventListener("click", (e) => { if (e.target.id === "picker") closePicker(); });
     document.addEventListener("keydown", (e) => {
       if ($("picker").classList.contains("hidden")) return;
+      if (e.target && e.target.id === "pkRegName") return;     // 登録名の入力中は、名前欄側で Enter / Esc を処理
       if (e.key === "Escape") closePicker();
       if (e.key === "Enter" && pk.sel) { e.preventDefault(); e.stopPropagation(); pkCommit(); }
     }, true);
     $("pkOk").addEventListener("click", pkCommit);
     buildAsControls($("pkAs"));
+    initRegUI();
 
     // ドラッグ＝移動、タップ＝地点指定、2本指ピンチ・ダブルタップ＝拡大縮小（iPad対応）
     attachMapGestures(box, {
@@ -1762,7 +1802,15 @@
       pan: (cx, cy) => { pk.cx = cx; pk.cy = cy; pkRender(); },
       zoom: (dz, px, py) => pkZoom(dz, px, py),
       tap: (px, py) => {
-        const ll = unproj(pk.cx - box.clientWidth / 2 + px, pk.cy - box.clientHeight / 2 + py, pk.z);
+        // 登録地点の印の近く（約22px以内）をタップしたら、その登録地点を選ぶ
+        const left = pk.cx - box.clientWidth / 2, top = pk.cy - box.clientHeight / 2;
+        let best = null, bd = 22;
+        (pk.reg || []).forEach((w) => {
+          const d = Math.hypot(wx(w.lon, pk.z) - left - px, wy(w.lat, pk.z) - top - py);
+          if (d < bd) { bd = d; best = w; }
+        });
+        if (best) { pickSet(best.lat, best.lon, best); pkRender(); return; }
+        const ll = unproj(left + px, top + py, pk.z);
         pickSet(ll.lat, ll.lon); pkRender();
       },
       doubleTap: (px, py) => pkZoom(1, px, py)
@@ -1786,10 +1834,13 @@
     pkRender();
   }
 
-  async function pickSet(lat, lon) {
+  async function pickSet(lat, lon, reg) {
     pk.sel = { lat, lon };
+    pk.selReg = reg || null;
+    pkRegFormShow(false);
+    pkRegButtons();
     $("pkOk").disabled = false;
-    $("pkDms").textContent = fmtDMS(lat, lon);
+    $("pkDms").innerHTML = (reg ? '<span class="pk-regname' + (reg.shared ? "" : " local") + '">' + (reg.shared ? "◆ 登録地点 " : "◇ この端末の登録地点 ") + esc(reg.name) + "</span>" : "") + esc(fmtDMS(lat, lon));
     $("pkSub").textContent = fmtDD(lat, lon) + "　標高 取得中…";
     const my = ++pk.seq;
     const t = [asTileOf(lat, lon)];
@@ -1801,13 +1852,88 @@
   }
   function pkCommit() {
     if (!pk.sel || !pk.input) return;
-    const inp = pk.input;
+    const inp = pk.input, reg = pk.selReg;
+    if (reg && inp === $("hospInput")) {
+      setDest({ name: reg.name, lat: reg.lat, lon: reg.lon, note: reg.note || "", verified: true, type: "geo", fromGeo: false });
+      closePicker(); toast("登録地点「" + reg.name + "」を設定しました");
+      if (IS_TOUCH) blurAll(); else inp.focus();
+      return;
+    }
     inp.value = pk.sel.lat.toFixed(6) + ", " + pk.sel.lon.toFixed(6);
     inp.dispatchEvent(new Event("input", { bubbles: true }));
+    if (reg) {   // 登録地点を選んだときは名称も入れる
+      if (inp === $("siteInput")) { siteMeta = { name: reg.name, src: "preset", coordText: inp.value }; updateHints(); }
+      else if (inp === $("depInput")) { if (!$("depName").value.trim()) { $("depName").value = reg.name; updateDep(); } }
+      else { const row = inp.closest(".wp-row"), ni = row && row.querySelector(".wp-name"); if (ni && !ni.value.trim()) ni.value = reg.name; }
+    }
     closePicker();
-    toast("地図から座標を設定しました");
+    toast(reg ? "登録地点「" + reg.name + "」を設定しました" : "地図から座標を設定しました");
     if (IS_TOUCH) blurAll(); else inp.focus();
   }
+
+  /* 地図指定画面：登録地点の一覧・登録・削除・書き出し */
+  function pkRegList() {
+    const sel = $("pkRegSel"), c = unproj(pk.cx, pk.cy, pk.z);
+    const list = (pk.reg || []).slice();
+    sel.innerHTML = '<option value="">◆ 登録地点へ移動（' + list.length + "）</option>" +
+      list.map((w, i) => '<option value="' + i + '">' + (w.shared ? "◆ " : "◇ ") + esc(w.name) + "</option>").join("");
+    sel.disabled = !list.length;
+    $("pkRegExport").disabled = !regLocal().length;
+  }
+  function pkRegButtons() {
+    $("pkRegAdd").disabled = !pk.sel || !!pk.selReg;
+    $("pkRegDel").classList.toggle("hidden", !(pk.selReg && !pk.selReg.shared));
+  }
+  function pkRegFormShow(on) {
+    $("pkRegForm").classList.toggle("hidden", !on);
+    if (on) { $("pkRegName").value = ""; $("pkRegName").focus(); }
+  }
+  function initRegUI() {
+    $("pkRegSel").addEventListener("change", (e) => {
+      const w = pk.reg[+e.target.value]; e.target.value = "";
+      if (!w) return;
+      pkCenter(w, Math.max(pk.z, 13)); pickSet(w.lat, w.lon, w); pkRender();
+    });
+    $("pkRegAdd").addEventListener("click", () => { if (pk.sel && !pk.selReg) pkRegFormShow(true); });
+    $("pkRegCancel").addEventListener("click", () => pkRegFormShow(false));
+    const save = () => {
+      const name = $("pkRegName").value.trim();
+      if (!name) { $("pkRegName").focus(); toast("名称を入力してください", true); return; }
+      const a = regLocal();
+      a.push({ name, lat: +pk.sel.lat.toFixed(6), lon: +pk.sel.lon.toFixed(6), created: new Date().toISOString() });
+      if (!regSaveLocal(a)) { toast("この端末に保存できませんでした（ブラウザの設定を確認）", true); return; }
+      pk.reg = regAll();
+      const w = pk.reg.find((x) => !x.shared && x.name === name && x.lat === +pk.sel.lat.toFixed(6));
+      pkRegFormShow(false); pkRegList(); pickSet(pk.sel.lat, pk.sel.lon, w); pkRender(); regRefreshAll();
+      toast("「" + name + "」をこの端末に登録しました");
+    };
+    $("pkRegSave").addEventListener("click", save);
+    $("pkRegName").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); save(); }
+      if (e.key === "Escape") { e.stopPropagation(); pkRegFormShow(false); }
+    });
+    $("pkRegDel").addEventListener("click", () => {
+      const w = pk.selReg; if (!w || w.shared) return;
+      const a = regLocal(), i = +w.key.slice(1);
+      if (!a[i] || !window.confirm("登録地点「" + w.name + "」を削除しますか？")) return;
+      a.splice(i, 1); regSaveLocal(a);
+      pk.reg = regAll(); pk.selReg = null; pkRegButtons(); pkRegList(); pickSet(pk.sel.lat, pk.sel.lon); pkRender(); regRefreshAll();
+      toast("「" + w.name + "」を削除しました");
+    });
+    $("pkRegExport").addEventListener("click", async () => {
+      const txt = regLocal().map((w) => '    { name: "' + w.name.replace(/"/g, '\\"') + '", lat: ' + w.lat.toFixed(6) + ", lon: " + w.lon.toFixed(6) + " },").join("\n");
+      let ok = false;
+      try { await navigator.clipboard.writeText(txt); ok = true; } catch (e) {
+        const ta = document.createElement("textarea"); ta.value = txt; document.body.appendChild(ta); ta.select();
+        try { ok = document.execCommand("copy"); } catch (e2) { ok = false; }
+        ta.remove();
+      }
+      toast(ok ? "この端末の登録地点（" + regLocal().length + "件）を config.js 用の形式でコピーしました。config.js の waypoints: [ ] の中に貼り付けると全端末で共通になります"
+               : "コピーできませんでした", !ok);
+    });
+  }
+  // 登録の追加・削除を、経由地の選択リストに反映
+  function regRefreshAll() { document.querySelectorAll(".wp-row").forEach((r) => r.refreshPresets && r.refreshPresets()); }
 
   function pkRender() {
     const box = $("pkBox"), W = box.clientWidth, H = box.clientHeight, z = pk.z;
@@ -1825,6 +1951,15 @@
              '<path d="' + d + '" fill="none" stroke="#ffd60a" stroke-width="3" stroke-dasharray="10 7"/>';
       }
     }
+    // 登録地点（◆共通＝紫、◇この端末＝橙）。名前は Z11 以上、または画面内が少ないときに表示
+    const vis = (pk.reg || []).map((w) => ({ w, q: P(w) })).filter((o) => o.q.x > -30 && o.q.x < W + 30 && o.q.y > -30 && o.q.y < H + 30);
+    const showName = z >= 11 || vis.length <= 15;
+    vis.forEach(({ w, q }) => {
+      const col = w.shared ? "#bf5af2" : "#ff9f0a", on = pk.selReg && pk.selReg.key === w.key;
+      g += '<rect x="' + (q.x - 7) + '" y="' + (q.y - 7) + '" width="14" height="14" fill="' + (w.shared ? col : "#1b1b1b") + '" stroke="' + (w.shared ? "#fff" : col) +
+        '" stroke-width="' + (on ? 4 : 2.5) + '" transform="rotate(45 ' + q.x + " " + q.y + ')"/>' +
+        (showName ? '<text x="' + (q.x + 12) + '" y="' + (q.y - 8) + '" fill="' + col + '" font-size="13" font-weight="800" ' + halo + ">" + esc(w.name) + "</text>" : "");
+    });
     pk.ctx.forEach((c0) => {
       const q = P(c0.p);
       g += (c0.wp
@@ -1853,6 +1988,254 @@
   $("sitePick").addEventListener("click", () => openPicker({ title: "救助現場を地図で指定", input: $("siteInput") }));
   $("depPick").addEventListener("click", () => openPicker({ title: "出発地を地図で指定", input: $("depInput"), anchor: baseP, anchorName: baseP.name }));
   $("hospPick").addEventListener("click", () => openPicker({ title: "搬送先（病院・ドッキングポイント）を地図で指定", input: $("hospInput") }));
+  /* ------------------------------------------------------------------
+   *  経路編集（入力画面「③ 経由地」の「🗺 地図で経路を編集」）
+   *   ・経路の線をつかんで引っ張る → その位置に経由地を追加（離した位置）
+   *   ・経由地◇をドラッグ → 移動／ダブルクリック・ダブルタップ → 削除
+   *   ・登録地点の近く（約20px）で離す → 登録地点に合わせ、名称も登録地点名に
+   *   ・決定で ③経由地 の各区間の行を作り直す（飛行順のまま）
+   * ------------------------------------------------------------------ */
+  const rte = { z: 10, cx: 0, cy: 0, inited: false, secs: null, nodes: null, reg: [], hist: [], hover: null };
+  const RTE_COL = { 1: "#ff3b30", 2: "#ffd60a", 3: "#32d4ff" };
+  const RTE_NAME = { 1: "往路", 2: "搬送", 3: "帰投" };
+
+  function rteOpen() {
+    blurAll();
+    const v = (id) => { const r = parseCoord($(id).value); return r.lat !== undefined ? r : null; };
+    const site = v("siteInput"), hosp = v("hospInput"), dsel = getDep();
+    if (!site) { toast("先に「① 救助現場」の座標を入力してください", true); $("siteInput").focus(); return; }
+    if (!dsel.p) { toast("出発地の座標を入力してください", true); return; }
+    const retP = (dsel.isBase || getRetMode() === "base") ? { name: baseP.name, lat: baseP.lat, lon: baseP.lon } : dsel.p;
+    const N = (p, name, col) => ({ lat: p.lat, lon: p.lon, name, col });
+    rte.nodes = { dep: N(dsel.p, dsel.p.name || "出発地", "#30d158"), site: N(site, "救助現場", "#ff3b30"),
+                  hosp: hosp ? N(hosp, destMeta ? destMeta.name : "搬送先", "#ffd60a") : null, ret: N(retP, retP.name || "帰投先", "#30d158") };
+    // 現在の経由地（座標が入っている行だけ）
+    rte.secs = {};
+    [1, 2, 3].forEach((sec) => {
+      rte.secs[sec] = [...$("wpList" + sec).querySelectorAll(".wp-row")].map((r) => {
+        const c = parseCoord(r.querySelector(".wp-coord").value);
+        return c.lat !== undefined ? { lat: c.lat, lon: c.lon, name: r.querySelector(".wp-name").value.trim() } : null;
+      }).filter(Boolean);
+    });
+    if (!hosp) { rte.secs[2] = []; rte.secs[3] = []; }
+    rte.reg = regAll();
+    rte.hist = [];
+    rteInit();
+    $("rteLayer").value = mapView.layer; $("rteHill").checked = mapView.hill;
+    $("rte").classList.remove("hidden");
+    requestAnimationFrame(() => { rteFit(); rteRender(); });
+  }
+  function rteClose() {
+    $("rte").classList.add("hidden");
+    if (mapView.inited) { $("mapLayer").value = mapView.layer; $("mapHill").checked = mapView.hill; if (state) renderMap(); }
+  }
+  // 区間ごとの点列（出発→経由地→到着）
+  function rteLegs() {
+    const n = rte.nodes, L = [{ sec: 1, a: n.dep, b: n.site }];
+    if (n.hosp) L.push({ sec: 2, a: n.site, b: n.hosp }, { sec: 3, a: n.hosp, b: n.ret });
+    return L.map((l) => Object.assign(l, { pts: [l.a].concat(rte.secs[l.sec], [l.b]) }));
+  }
+  function rteAllPts() { const n = rte.nodes; return [n.dep, n.site, n.ret].concat(n.hosp ? [n.hosp] : [], rte.secs[1], rte.secs[2], rte.secs[3]); }
+  function rteFit() {
+    const box = $("rteBox"), W = box.clientWidth || 800, H = box.clientHeight || 500, pad = 80, pts = rteAllPts();
+    let z = MAP_MAX_Z - 3;
+    for (; z > MAP_MIN_Z; z--) {
+      const xs = pts.map((p) => wx(p.lon, z)), ys = pts.map((p) => wy(p.lat, z));
+      if (Math.max(...xs) - Math.min(...xs) <= W - pad * 2 && Math.max(...ys) - Math.min(...ys) <= H - pad * 2) break;
+    }
+    const xs = pts.map((p) => wx(p.lon, z)), ys = pts.map((p) => wy(p.lat, z));
+    rte.z = z; rte.cx = (Math.max(...xs) + Math.min(...xs)) / 2; rte.cy = (Math.max(...ys) + Math.min(...ys)) / 2;
+  }
+  const rteScr = (p) => { const box = $("rteBox"); return { x: wx(p.lon, rte.z) - rte.cx + box.clientWidth / 2, y: wy(p.lat, rte.z) - rte.cy + box.clientHeight / 2 }; };
+  const rteLL = (x, y) => { const box = $("rteBox"); return unproj(rte.cx - box.clientWidth / 2 + x, rte.cy - box.clientHeight / 2 + y, rte.z); };
+  // 当たり判定：経由地の印（優先）→ 経路の線
+  function rteHit(x, y, touch) {
+    const rW = touch ? 24 : 15, rL = touch ? 18 : 10;
+    let best = null, bd = rW;
+    [1, 2, 3].forEach((sec) => rte.secs[sec].forEach((w, i) => {
+      const q = rteScr(w), d = Math.hypot(q.x - x, q.y - y);
+      if (d < bd) { bd = d; best = { type: "wp", sec, i }; }
+    }));
+    if (best) return best;
+    bd = rL;
+    rteLegs().forEach((l) => {
+      for (let i = 0; i < l.pts.length - 1; i++) {
+        const a = rteScr(l.pts[i]), b = rteScr(l.pts[i + 1]);
+        const dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy;
+        let t = L2 ? ((x - a.x) * dx + (y - a.y) * dy) / L2 : 0;
+        if (t < 0.06 || t > 0.94) continue;          // 端点（地点の印）付近は線として扱わない
+        const d = Math.hypot(a.x + t * dx - x, a.y + t * dy - y);
+        if (d < bd) { bd = d; best = { type: "line", sec: l.sec, i }; }   // i 番目の点と i+1 番目の点の間
+      }
+    });
+    return best;
+  }
+  function rteSnap(x, y) {
+    let best = null, bd = 20;
+    rte.reg.forEach((w) => { const q = rteScr(w), d = Math.hypot(q.x - x, q.y - y); if (d < bd) { bd = d; best = w; } });
+    return best;
+  }
+  function rtePush() { rte.hist.push(JSON.stringify(rte.secs)); if (rte.hist.length > 50) rte.hist.shift(); $("rteUndo").disabled = false; }
+
+  function rteInit() {
+    if (rte.inited) return;
+    rte.inited = true;
+    const box = $("rteBox"), sl = $("rteLayer");
+    Object.keys(MAP_LAYERS).forEach((k) => { const o = document.createElement("option"); o.value = k; o.textContent = MAP_LAYERS[k].name; sl.appendChild(o); });
+    sl.addEventListener("change", () => { mapView.layer = sl.value; rteRender(); });
+    $("rteHill").addEventListener("change", (e) => { mapView.hill = e.target.checked; rteRender(); });
+    $("rteZin").addEventListener("click", () => rteZoom(1));
+    $("rteZout").addEventListener("click", () => rteZoom(-1));
+    $("rteFit").addEventListener("click", () => { rteFit(); rteRender(); });
+    $("rteClose").addEventListener("click", rteClose);
+    $("rteCancel").addEventListener("click", rteClose);
+    $("rteOk").addEventListener("click", rteCommit);
+    $("rteUndo").addEventListener("click", () => {
+      if (!rte.hist.length) return;
+      rte.secs = JSON.parse(rte.hist.pop()); $("rteUndo").disabled = !rte.hist.length; rteRender();
+    });
+    $("rteClear").addEventListener("click", () => {
+      if (![1, 2, 3].some((k) => rte.secs[k].length)) return;
+      rtePush(); rte.secs = { 1: [], 2: [], 3: [] }; rteRender();
+    });
+    document.addEventListener("keydown", (e) => {
+      if ($("rte").classList.contains("hidden")) return;
+      if (e.key === "Escape") { e.preventDefault(); rteClose(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key === "z") { e.preventDefault(); $("rteUndo").click(); }
+    }, true);
+    const del = (h) => { rtePush(); rte.secs[h.sec].splice(h.i, 1); rteRender(); toast("経由地を削除しました"); };
+    attachMapGestures(box, {
+      get: () => ({ cx: rte.cx, cy: rte.cy }),
+      pan: (cx, cy) => { rte.cx = cx; rte.cy = cy; rteRender(); },
+      zoom: (dz, px, py) => rteZoom(dz, px, py),
+      grab: (x, y, ptype) => {
+        const h = rteHit(x, y, ptype !== "mouse");
+        if (!h) return null;
+        let cur = null;                // 動かしている経由地 {sec, i}
+        return {
+          move: (mx, my) => {
+            const ll = rteLL(mx, my);
+            if (!cur) {
+              rtePush();
+              if (h.type === "line") { rte.secs[h.sec].splice(h.i, 0, { lat: ll.lat, lon: ll.lon, name: "" }); cur = { sec: h.sec, i: h.i }; }
+              else cur = { sec: h.sec, i: h.i };
+            }
+            const w = rte.secs[cur.sec][cur.i];
+            w.lat = ll.lat; w.lon = ll.lon; if (w.reg) { w.reg = false; w.name = ""; }
+            rte.hover = rteSnap(mx, my);
+            rteRender();
+          },
+          end: (ex, ey, moved) => {
+            if (!moved || !cur) return;
+            const w = rte.secs[cur.sec][cur.i], s = rteSnap(ex, ey);
+            if (s) { w.lat = s.lat; w.lon = s.lon; w.name = s.name; w.reg = true; toast("登録地点「" + s.name + "」に合わせました"); }
+            rte.hover = null; rteRender();
+          }
+        };
+      },
+      tap: () => {},
+      doubleTap: (x, y) => { const h = rteHit(x, y, true); if (h && h.type === "wp") del(h); else rteZoom(1, x, y); }
+    });
+    box.addEventListener("dblclick", (e) => {
+      const r = box.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      if (e.target.closest(".map-ctrl,.map-attr")) return;
+      const h = rteHit(x, y, false);
+      if (h && h.type === "wp") del(h); else rteZoom(1, x, y);
+    });
+    box.addEventListener("pointermove", (e) => {     // マウスの形で、つかめる場所を知らせる
+      if (e.pointerType !== "mouse" || box.classList.contains("dragging")) return;
+      const r = box.getBoundingClientRect(), h = rteHit(e.clientX - r.left, e.clientY - r.top, false);
+      box.classList.toggle("on-wp", !!h && h.type === "wp"); box.classList.toggle("on-line", !!h && h.type === "line");
+    });
+    box.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const r = box.getBoundingClientRect();
+      rteZoom(e.deltaY < 0 ? 1 : -1, e.clientX - r.left, e.clientY - r.top);
+    }, { passive: false });
+    window.addEventListener("resize", () => { if (!$("rte").classList.contains("hidden")) rteRender(); });
+  }
+  function rteZoom(dz, px, py) {
+    const box = $("rteBox"), W = box.clientWidth, H = box.clientHeight;
+    const nz = Math.max(MAP_MIN_Z, Math.min(MAP_MAX_Z, rte.z + dz));
+    if (nz === rte.z) return;
+    if (px === undefined) { px = W / 2; py = H / 2; }
+    const f = Math.pow(2, nz - rte.z), gx = rte.cx - W / 2 + px, gy = rte.cy - H / 2 + py;
+    rte.cx = gx * f - px + W / 2; rte.cy = gy * f - py + H / 2; rte.z = nz;
+    rteRender();
+  }
+  function rteRender() {
+    const box = $("rteBox"), W = box.clientWidth, H = box.clientHeight, z = rte.z;
+    if (!W) return;
+    const left = rte.cx - W / 2, top = rte.cy - H / 2;
+    renderTiles($("rteTiles"), W, H, left, top, z, null);
+    const P = rteScr;
+    const halo = 'paint-order="stroke" stroke="#000" stroke-width="4" stroke-linejoin="round"';
+    let g = airspaceSvg(W, H, left, top, z);
+    // 登録地点
+    rte.reg.forEach((w) => {
+      const q = P(w); if (q.x < -30 || q.x > W + 30 || q.y < -30 || q.y > H + 30) return;
+      const col = w.shared ? "#bf5af2" : "#ff9f0a", on = rte.hover && rte.hover === w;
+      g += '<rect x="' + (q.x - 6) + '" y="' + (q.y - 6) + '" width="12" height="12" fill="' + (w.shared ? col : "#1b1b1b") + '" stroke="' + (w.shared ? "#fff" : col) +
+        '" stroke-width="' + (on ? 4 : 2) + '" transform="rotate(45 ' + q.x + " " + q.y + ')"/>' +
+        (z >= 11 || on ? '<text x="' + (q.x + 10) + '" y="' + (q.y - 7) + '" fill="' + col + '" font-size="12" font-weight="800" ' + halo + ">" + esc(w.name) + "</text>" : "");
+      if (on) g += '<circle cx="' + q.x + '" cy="' + q.y + '" r="18" fill="none" stroke="' + col + '" stroke-width="3" stroke-dasharray="4 3"/>';
+    });
+    // 現場直行モードの帰投（編集対象外・参考の点線）
+    const n = rte.nodes;
+    if (!n.hosp) { const a = P(n.site), b = P(n.ret);
+      g += '<line x1="' + a.x + '" y1="' + a.y + '" x2="' + b.x + '" y2="' + b.y + '" stroke="#32d4ff" stroke-width="2" stroke-dasharray="6 6" opacity=".6"/>'; }
+    // 経路の線（太い黒縁＋区間色）
+    rteLegs().forEach((l) => {
+      const d = "M" + l.pts.map((p) => { const q = P(p); return q.x.toFixed(1) + "," + q.y.toFixed(1); }).join("L");
+      g += '<path d="' + d + '" fill="none" stroke="#000" stroke-width="9" stroke-opacity=".55" stroke-linejoin="round"/>' +
+           '<path d="' + d + '" fill="none" stroke="' + RTE_COL[l.sec] + '" stroke-width="5" stroke-linejoin="round"/>';
+      // 区間の中ほどに「つかめる」目印
+      for (let i = 0; i < l.pts.length - 1; i++) {
+        const a = P(l.pts[i]), b = P(l.pts[i + 1]);
+        if (Math.hypot(b.x - a.x, b.y - a.y) < 60) continue;
+        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+        g += '<circle cx="' + mx + '" cy="' + my + '" r="6" fill="#fff" fill-opacity=".85" stroke="' + RTE_COL[l.sec] + '" stroke-width="2.5"/>';
+      }
+    });
+    // 固定の地点
+    [n.dep, n.site].concat(n.hosp ? [n.hosp] : []).concat(n.ret.lat === n.dep.lat && n.ret.lon === n.dep.lon ? [] : [n.ret]).forEach((p) => {
+      const q = P(p);
+      g += '<circle cx="' + q.x + '" cy="' + q.y + '" r="8" fill="' + p.col + '" stroke="#fff" stroke-width="2.5"/>' +
+        '<text x="' + (q.x + 12) + '" y="' + (q.y + 5) + '" fill="#fff" font-size="14" font-weight="800" ' + halo + ">" + esc(p.name) + "</text>";
+    });
+    // 経由地
+    [1, 2, 3].forEach((sec) => rte.secs[sec].forEach((w, i) => {
+      const q = P(w), lbl = sec + "-" + (i + 1) + (w.name ? " " + w.name : "");
+      g += '<rect x="' + (q.x - 8) + '" y="' + (q.y - 8) + '" width="16" height="16" fill="#fff" stroke="' + RTE_COL[sec] + '" stroke-width="3" transform="rotate(45 ' + q.x + " " + q.y + ')"/>' +
+        '<text x="' + (q.x + 12) + '" y="' + (q.y - 9) + '" fill="#fff" font-size="13" font-weight="800" ' + halo + ">" + esc(lbl) + "</text>";
+    }));
+    const lat0 = unproj(rte.cx, rte.cy, z).lat;
+    g += scaleBarSvg(Math.cos(rad(lat0)) * 2 * Math.PI * 6378137 / (TILE * Math.pow(2, z)), H);
+    const svg = $("rteSvg"); svg.setAttribute("viewBox", "0 0 " + W + " " + H); svg.innerHTML = g;
+    $("rteZoom").textContent = "Z" + z;
+    // 区間ごとの経由地の数と距離
+    $("rteSum").innerHTML = rteLegs().map((l) => {
+      let km = 0; for (let i = 0; i < l.pts.length - 1; i++) km += distKm(l.pts[i], l.pts[i + 1]);
+      return '<span class="rte-chip l' + l.sec + '">区間' + "①②③"[l.sec - 1] + " " + RTE_NAME[l.sec] + "：経由地 <b>" + rte.secs[l.sec].length + "</b>　<b>" + fmtNum(km / KM_PER_NM, 1) + "</b> NM</span>";
+    }).join("");
+    // 空域（表示範囲のタイルを読み込み）
+    const ts = new Set(); rteAllPts().forEach((p) => ts.add(asTileOf(p.lat, p.lon).join(",")));
+    const tl = [...ts].map((t) => t.split(",").map(Number));
+    if (!rte.asReq || rte.asReq !== [...ts].join("|")) { rte.asReq = [...ts].join("|"); asLoad(AS_LAYERS, tl).then(() => { if (!$("rte").classList.contains("hidden")) rteRender(); }); }
+  }
+  function rteCommit() {
+    [1, 2, 3].forEach((sec) => {
+      const list = $("wpList" + sec);
+      list.querySelectorAll(".wp-row").forEach((r) => r.remove());
+      rte.secs[sec].forEach((w) => addWpRow(sec, { name: w.name || "", coord: coordText(w.lat, w.lon) }));
+    });
+    renumberWps();
+    const n = rte.secs[1].length + rte.secs[2].length + rte.secs[3].length;
+    rteClose();
+    toast(n ? "経由地 " + n + " 地点を設定しました（③ 経由地の欄に反映）" : "経由地をすべて消しました");
+  }
+  $("rteOpen").addEventListener("click", rteOpen);
+
 
   /* ------------------------------------------------------------------
    *  気象：救助現場に近い空港の METAR / TAF（日本語訳）
@@ -2581,7 +2964,7 @@
     bar += '<div class="tl-lim' + (spare < 0 ? " bad" : "") + '" style="left:calc(' + pct(limit) + '% - 1px)" title="燃料限界"></div>';
     $("tlBar").innerHTML = bar;
     // 時刻目盛：帯の実際の幅（px）で各時刻の表示範囲を計算（同じ時刻は1つにまとめる）
-    const bw = $("tlBar").clientWidth || 800, TW = 82, SP = 10;   // 1つの時刻の幅（約）・最小間隔
+    const bw = $("tlBar").clientWidth || 800, TW = 118, SP = 10;   // 1つの時刻の幅（約）・最小間隔
     const ms = [];
     [0].concat(marks, [limit]).sort((a, b) => a - b).forEach((m) => { if (!ms.some((x) => Math.abs(x - m) < 0.01)) ms.push(m); });
     const pts = ms.map((m) => {
@@ -2598,10 +2981,10 @@
       while (r < 3 && rowEnd[r] != null && rowEnd[r] + SP > t.x0) r++;
       if (r >= 3) r = 2;
       rowEnd[r] = t.x1; rows = Math.max(rows, r + 1);
-      ax += '<span class="tl-tick' + (t.al ? " " + t.al : "") + (t.m === limit ? " lim" + (spare < 0 ? " bad" : "") : "") + '" style="left:' + t.p + "%;top:" + (r * 34 + 6) + "px;--up:" + (r * 34 + 10) + 'px">' +
+      ax += '<span class="tl-tick' + (t.al ? " " + t.al : "") + (t.m === limit ? " lim" + (spare < 0 ? " bad" : "") : "") + '" style="left:' + t.p + "%;top:" + (r * 48 + 6) + "px;--up:" + (r * 48 + 10) + 'px">' +
         hhmm(at(t.m, t.m !== limit && t.m !== 0)) + "</span>";
     });
-    $("tlAxis").style.height = (rows * 34 + 10) + "px";
+    $("tlAxis").style.height = (rows * 48 + 12) + "px";
     $("tlAxis").innerHTML = ax;
 
     // まとめ
@@ -2628,6 +3011,32 @@
     renderActivity(state);          // 引継ぎ時間は救助活動時間の計算にも入る
     renderTimeline(state);
   });
+
+  /* ヘッダー右上「📱 iPadアプリQR」：iPadのカメラで読み取ってアプリを開くためのQRコード */
+  const IPAD_APPS = [
+    { name: "rescue-nav", url: "https://ja10kc.github.io/rescue-nav/" },
+    { name: "Briefing", url: "https://ja10kc.github.io/helibriefing/" }
+  ];
+  function openAppQr() {
+    blurAll();
+    $("appQrList").innerHTML = IPAD_APPS.map((a) => {
+      let svg = "";
+      try { svg = QR.toSvg(QR.encode(QR.utf8(a.url))); } catch (e) { svg = '<div class="muted">QRコードを作成できませんでした</div>'; }
+      return '<div class="app-qr-item">' +
+        '<div class="app-qr-code">' + svg + "</div>" +
+        '<div class="app-qr-side">' +
+          '<div class="app-qr-name">' + esc(a.name) + "</div>" +
+          '<div class="app-qr-url">' + esc(a.url) + "</div>" +
+          '<div class="app-qr-how">共有ボタンからホーム画面に追加する</div>' +
+        "</div></div>";
+    }).join("");
+    $("appQr").classList.remove("hidden");
+  }
+  const closeAppQr = () => $("appQr").classList.add("hidden");
+  $("appQrBtn").addEventListener("click", openAppQr);
+  $("appQrClose").addEventListener("click", closeAppQr);
+  $("appQr").addEventListener("click", (e) => { if (e.target.id === "appQr") closeAppQr(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("appQr").classList.contains("hidden")) { e.preventDefault(); closeAppQr(); } }, true);
 
   // テスト用に公開
   window.__briefing = { parseCoord, fmtDMS, distKm, bearing, parseMetar, parseTaf, elemsLine, buildIpadPayload: () => buildIpadPayload(state), QR };

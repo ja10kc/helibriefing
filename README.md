@@ -22,6 +22,7 @@ PC（USBから index.html を開く）でも、iPad（GitHub Pages のURLをSafa
 ## すでに公開済みのリポジトリを新しい版に更新する手順
 1. GitHub でリポジトリを開き「Add file」→「Upload files」
 2. HeliBriefing_iPad.zip を展開した中のファイル（index.html, style.css, app.js, config.js, icon.png など）をすべてドラッグ＆ドロップ（同名ファイルは上書きされます）
+   ※ GitHub には必ず iPad版（HeliBriefing_iPad.zip）の index.html を使ってください。iPad版は先頭が `<html lang="ja" data-build="ipad">` になっていて、PC用の表示（右上の「📱 iPadアプリQR」、KMLの自動ダウンロード、Google Earth の設定案内）が出ません。
    ※ config.js に独自の登録（病院座標・ドッキングポイント等）をしている場合は、config.js だけはアップロードせず、GitHub 上の config.js を残してください。
      新しく増えた設定項目（takeoffMin / landingMin / handoverMin / fuelLitersPerMin）は未設定でも既定値（3分 / 3分 / 10分 / 6ℓ）で動きます
 3. 「Commit changes」→ 数分後に iPad の Safari で再読み込み（ホーム画面から起動している場合は一度閉じて開き直す）

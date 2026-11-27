@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="ja" data-build="ipad">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -24,30 +24,15 @@
       <p class="sub">拠点：<span id="baseName">北九州空港</span>　<span id="baseCoord"></span></p>
     </div>
   </div>
-  <div class="clock" id="clock">--:--:--</div>
+  <div class="top-right">
+    <button type="button" class="btn app-qr-btn pc-only" id="appQrBtn" title="iPadで読み込むアプリのQRコードを表示">📱 iPadアプリQR</button>
+    <div class="clock" id="clock">--:--:--</div>
+  </div>
 </header>
 
 <main>
   <!-- ================= 入力 ================= -->
   <section class="panel input-panel" id="inputPanel">
-    <div class="field dep-field sec-box sec-dep">
-      <label for="depSelect"><span class="badge blue">出発</span> ⓪ 出発地・帰投先 <small>（通常は拠点のまま。別の場所から出発する場合だけ変更）</small></label>
-      <div class="row">
-        <select id="depSelect" title="出発地"></select>
-        <input id="depName" type="text" autocomplete="off" placeholder="出発地の名称（例：〇〇場外離着陸場）">
-      </div>
-      <div class="row dep-custom hidden" id="depCustom" style="margin-top:8px">
-        <input id="depInput" type="text" autocomplete="off" spellcheck="false" placeholder="出発地の座標（DD / DMS どちらでも）">
-        <button type="button" class="btn map-pick" id="depPick" title="地図をタップ（クリック）して出発地を指定">🗺 地図で指定</button>
-      </div>
-      <div class="parse-hint" id="depHint"></div>
-      <div class="ret-row hidden" id="retRow">
-        <span class="ret-l">帰投先：</span>
-        <label class="chk"><input type="radio" name="retMode" value="base" checked> <span id="retBaseName">拠点</span>に戻る</label>
-        <label class="chk"><input type="radio" name="retMode" value="dep"> 出発地に戻る</label>
-      </div>
-    </div>
-
     <div class="field sec-box sec-site">
       <label for="siteInput"><span class="badge red">必須</span> ① 救助現場の座標</label>
       <div class="row">
@@ -88,8 +73,27 @@
       <div class="parse-hint" id="hospHint"></div>
     </div>
 
+    <div class="field dep-field sec-box sec-dep">
+      <label for="depSelect"><span class="badge blue">出発</span> ⓪ 出発地・帰投先 <small>（通常は拠点のまま。別の場所から出発する場合だけ変更）</small></label>
+      <div class="row">
+        <select id="depSelect" title="出発地"></select>
+        <input id="depName" type="text" autocomplete="off" placeholder="出発地の名称（例：〇〇場外離着陸場）">
+      </div>
+      <div class="row dep-custom hidden" id="depCustom" style="margin-top:8px">
+        <input id="depInput" type="text" autocomplete="off" spellcheck="false" placeholder="出発地の座標（DD / DMS どちらでも）">
+        <button type="button" class="btn map-pick" id="depPick" title="地図をタップ（クリック）して出発地を指定">🗺 地図で指定</button>
+      </div>
+      <div class="parse-hint" id="depHint"></div>
+      <div class="ret-row hidden" id="retRow">
+        <span class="ret-l">帰投先：</span>
+        <label class="chk"><input type="radio" name="retMode" value="base" checked> <span id="retBaseName">拠点</span>に戻る</label>
+        <label class="chk"><input type="radio" name="retMode" value="dep"> 出発地に戻る</label>
+      </div>
+    </div>
+
     <div class="field wp-field sec-box sec-wp">
       <label><span class="badge gray">任意</span> ③ 経由地 <small>（区間ごとに追加。空欄の行は無視されます）</small></label>
+      <div class="rte-open-row"><button type="button" class="btn map-pick rte-open" id="rteOpen" title="地図の経路線を引っ張って経由地を追加・移動">🗺 地図で経路を編集（線を引っ張って経由地を追加）</button></div>
       <div class="wp-groups">
         <div class="wp-group l1" data-sec="1">
           <div class="wp-head"><span class="wp-title">区間① 往路：出発地 → 現場</span>
@@ -253,11 +257,41 @@
 </main>
 
 <!-- 地図ピッカー -->
+<div id="rte" class="picker hidden" role="dialog" aria-modal="true">
+  <div class="picker-box rte-box">
+    <div class="picker-head">
+      <span class="picker-title">経路を編集</span>
+      <span class="picker-help">線をつかんで引っ張る＝経由地を追加／◇をドラッグ＝移動／◇をダブルクリック（ダブルタップ）＝削除／登録地点（◆）の近くで離すとその地点に合わせます</span>
+      <button type="button" class="btn ghost" id="rteClose" title="閉じる（Esc）">✕</button>
+    </div>
+    <div class="mapbox picker-map rte-map" id="rteBox">
+      <div class="tiles" id="rteTiles"></div>
+      <svg class="map-svg" id="rteSvg"></svg>
+      <div class="map-ctrl">
+        <select id="rteLayer" title="背景地図"></select>
+        <label class="map-chk"><input type="checkbox" id="rteHill"> 陰影起伏</label>
+        <button type="button" class="mbtn" id="rteZin" title="拡大">＋</button>
+        <button type="button" class="mbtn" id="rteZout" title="縮小">－</button>
+        <button type="button" class="mbtn" id="rteFit" title="全行程を表示">全体</button>
+        <span class="map-zoom" id="rteZoom"></span>
+      </div>
+      <div class="map-attr">出典：<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a></div>
+    </div>
+    <div class="picker-foot rte-foot">
+      <div class="rte-sum" id="rteSum"></div>
+      <button type="button" class="btn ghost" id="rteUndo" disabled>↶ 1つ戻す</button>
+      <button type="button" class="btn ghost" id="rteClear">経由地をすべて消す</button>
+      <button type="button" class="btn ghost" id="rteCancel">キャンセル</button>
+      <button type="button" class="btn primary" id="rteOk">✔ この経路で決定</button>
+    </div>
+  </div>
+</div>
+
 <div id="picker" class="picker hidden" role="dialog" aria-modal="true">
   <div class="picker-box">
     <div class="picker-head">
       <span class="picker-title" id="pkTitle">地図で指定</span>
-      <span class="picker-help">地図をタップ（クリック）で地点を指定／ドラッグで移動／2本指・ホイール・＋－で拡大縮小</span>
+      <span class="picker-help">地図をタップ（クリック）で地点を指定／◆◇の印をタップで登録地点を選択／ドラッグで移動／2本指・ホイール・＋－で拡大縮小</span>
       <button type="button" class="btn ghost" id="pkClose" title="閉じる（Esc）">✕</button>
     </div>
     <div class="mapbox picker-map" id="pkBox">
@@ -278,6 +312,19 @@
         <div class="pk-dms" id="pkDms">― 地点未指定 ―</div>
         <div class="pk-sub" id="pkSub"></div>
       </div>
+      <div class="pk-reg">
+        <select id="pkRegSel" title="登録地点を選んで移動・選択"></select>
+        <div class="pk-reg-btns">
+          <button type="button" class="btn ghost" id="pkRegAdd" disabled title="選んだ地点に名前を付けて、この端末に登録">★ この地点を登録</button>
+          <button type="button" class="btn ghost hidden" id="pkRegDel" title="この端末の登録地点を削除">🗑 登録を削除</button>
+          <button type="button" class="btn ghost" id="pkRegExport" title="この端末の登録地点を config.js 用の形式でコピー">📋 config.js用にコピー</button>
+        </div>
+        <div class="pk-reg-form hidden" id="pkRegForm">
+          <input type="text" id="pkRegName" placeholder="登録する名称（例：○○林道ゲート）" autocomplete="off" maxlength="40">
+          <button type="button" class="btn primary" id="pkRegSave">保存</button>
+          <button type="button" class="btn ghost" id="pkRegCancel">やめる</button>
+        </div>
+      </div>
       <button type="button" class="btn ghost" id="pkCancel">キャンセル</button>
       <button type="button" class="btn primary" id="pkOk" disabled>✔ この地点で決定</button>
     </div>
@@ -285,6 +332,17 @@
 </div>
 
 <!-- iPad連携QR -->
+<div id="appQr" class="picker hidden" role="dialog" aria-modal="true">
+  <div class="qr-box app-qr-box">
+    <div class="picker-head">
+      <span class="picker-title">📱 iPadで読み込むアプリ</span>
+      <span class="picker-help">iPadのカメラでQRコードを読み取ると、アプリのページが開きます</span>
+      <button type="button" class="btn ghost" id="appQrClose" title="閉じる（Esc）">✕</button>
+    </div>
+    <div class="app-qr-list" id="appQrList"></div>
+  </div>
+</div>
+
 <div id="qrModal" class="picker hidden" role="dialog" aria-modal="true">
   <div class="qr-box">
     <div class="picker-head">

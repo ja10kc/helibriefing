@@ -461,3 +461,122 @@ html.touch .ete-btn{min-width:46px;min-height:44px;font-size:1.1rem}
 .fuel-add{color:var(--red);font-weight:900;white-space:nowrap}
 .tl-note:empty,.tl-sub:empty{display:none}
 html.touch .ete-reset{min-height:40px;padding:4px 12px;font-size:.9rem}
+
+/* 地図指定画面：登録地点 */
+.picker-foot{flex-wrap:wrap}
+.pk-reg{display:flex;flex-direction:column;gap:6px;min-width:300px}
+.pk-reg select{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:.95rem;min-height:36px}
+.pk-reg-btns{display:flex;gap:6px;flex-wrap:wrap}
+.pk-reg-btns .btn{font-size:.85rem;padding:5px 10px}
+.pk-reg-form{display:flex;gap:6px}
+.pk-reg-form input{flex:1;min-width:180px;background:var(--field);color:var(--field-text);border:2px solid #ff9f0a;border-radius:8px;padding:6px 10px;font-size:1rem}
+.pk-regname{display:block;font-family:inherit;font-size:1.05rem;color:#d9a6ff;margin-bottom:2px}
+.dest-tag.reg-l{background:#ff9f0a;color:#1b1000}
+html.touch .pk-reg select,html.touch .pk-reg-btns .btn,html.touch .pk-reg-form input,html.touch .pk-reg-form .btn{min-height:44px;font-size:1rem}
+.pk-regname.local{color:#ffb340}
+/* 入力画面：各ブロックを半分の幅にして2列に並べる（①救助現場｜②搬送先／⓪出発地・帰投先｜③経由地） */
+.input-panel{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 18px;align-items:start}
+.input-panel>.sec-box{margin-bottom:0;min-width:0}
+.input-panel>.actions{grid-column:1/-1;margin-top:2px}
+@media (max-width:1000px){.input-panel{grid-template-columns:minmax(0,1fr)}}
+@media print{.input-panel{display:block}}
+.input-panel .wp-row{grid-template-columns:auto minmax(80px,.55fr) minmax(150px,1fr) auto}
+.input-panel .row select,.input-panel .dep-field .row select{flex:0 1 300px;min-width:0}
+.input-panel .row input{min-width:0}
+/* 半分の幅で経由地の行が収まらない幅では、操作ボタンを2段目に回す */
+@media (max-width:1500px){
+  .input-panel .wp-row{grid-template-columns:auto minmax(0,.7fr) minmax(0,1fr)}
+  .input-panel .wp-row .wp-btns{grid-column:2/-1;justify-self:end}
+  .input-panel .wp-row select{grid-column:2/-1}
+}
+/* 経由地の名称検索：候補一覧は欄より広く表示 */
+.wp-row .wp-name-wrap{display:block;min-width:0}
+.wp-row .wp-name-wrap input{width:100%}
+.wp-row .wp-name-wrap .dest-results{right:auto;min-width:min(420px,80vw)}
+/* ---------- 11/27 枠内と背景の色を分ける ----------
+ *  背景（入力パネル・ページ）は一段暗く、各ブロックの中は色の付いた明るめの面にする */
+:root{--panel:#1f2a37;--panel2:#2b394a}
+.input-panel{background:#0e141b;border-color:#2a3746}
+.sec-dep{background:#173544}
+.sec-site{background:#3d2124}
+.sec-hosp{background:#39331a}
+.sec-wp{background:#26313e;border-color:#56697d}
+.wp-group{background:#4a2a2e}
+.wp-group.l2{background:#433b1f}
+.wp-group.l3{background:#1d4150}
+.card{border-color:#3a4b5e}
+.card.site{background:linear-gradient(90deg,#3d2124,var(--panel) 45%)}
+.card.hosp{background:linear-gradient(90deg,#39331a,var(--panel) 45%)}
+@media print{.sec-dep,.sec-site,.sec-hosp,.sec-wp,.wp-group,.wp-group.l2,.wp-group.l3{background:#fff}}
+@media print{:root{--panel:#fff;--panel2:#fff}.input-panel{background:#fff}.card,.card.site,.card.hosp{background:#fff}}
+/* ---------- 11/27 結果画面も枠内と背景の色を分ける ----------
+ *  ページ背景は暗い黒のまま、各カードの中を色の付いた明るめの面に（入力画面と同じ配色） */
+#results>.card,#results .bottom>.card{border-width:2px}
+#results .card.site{background:#3d2124;border-color:rgba(255,59,48,.6);border-left:12px solid var(--red)}
+#results .card.hosp{background:#39331a;border-color:rgba(255,214,10,.55);border-left:12px solid var(--yellow)}
+#results .leg.l1{background:#3d2124;border-color:rgba(255,59,48,.6);border-top-color:var(--red)}
+#results .leg.l2{background:#39331a;border-color:rgba(255,214,10,.55);border-top-color:var(--yellow)}
+#results .leg.l3{background:#173544;border-color:rgba(50,212,255,.55);border-top-color:var(--cyan)}
+#results .card.wx{background:#2a2747;border-color:rgba(142,125,255,.55);border-left:12px solid #8e7dff}
+#results .card.wx .card-head{color:#c4baff}
+#results .card.navlog{background:#26313e;border-color:#56697d}
+#results .card.tl{background:#1b3527;border-color:rgba(48,209,88,.5);border-left:12px solid #30d158}
+#results .card.tl .card-head{color:#7ee59b}
+#results .card.total{background:#26313e;border-color:#56697d}
+#results .card.schematic{background:#26313e;border-color:#56697d}
+/* カード内の小さな枠は一段暗くして区別 */
+#results .tl-c{background:rgba(0,0,0,.28);border-color:rgba(255,255,255,.18)}
+#results .card.site .wind-box,#results .card.hosp .wind-box{border-top-color:rgba(255,255,255,.22)}
+@media print{#results .card,#results .card.site,#results .card.hosp,#results .leg,#results .card.wx,#results .card.navlog,#results .card.tl,#results .card.total,#results .card.schematic{background:#fff}}
+/* タイムラインの時刻：視認性重視でさらに大きく・明るく（11/27） */
+.tl-tick{font-size:2.3rem;line-height:1.05;font-weight:800;color:#eef3f8;letter-spacing:.02em}
+.tl-tick.lim{color:#4ff07a}.tl-tick.lim.bad{color:#ff5a4f}
+html.touch .tl-tick{font-size:2.3rem}
+@media (max-width:900px){.tl-tick{font-size:2rem}}
+/* タイムライン：救助活動時間・引継ぎ時間の操作欄を棒グラフと同じ色（斜線）に（11/27） */
+#results .tl-c.tl-c-site{background:repeating-linear-gradient(45deg,#8a1d17 0 8px,#b3261e 8px 16px);border:2px solid #ff6a60;border-left:8px solid #ff3b30}
+#results .tl-c.tl-c-hosp{background:repeating-linear-gradient(45deg,#8a7400 0 8px,#b39500 8px 16px);border:2px solid #ffe36a;border-left:8px solid #ffd60a}
+.tl-c-site .tl-cl,.tl-c-hosp .tl-cl{font-size:1rem;font-weight:900;text-shadow:0 1px 2px rgba(0,0,0,.7)}
+.tl-c-site .tl-cl{color:#fff}
+.tl-c-hosp .tl-cl{color:#fff}
+.tl-c-site .tl-v,.tl-c-hosp .tl-v{background:rgba(0,0,0,.6);border-radius:8px;padding:2px 10px;font-size:1.6rem}
+.tl-c-site .tl-v{color:#fff}
+.tl-c-hosp .tl-v{color:#ffe36a}
+.tl-c-site .tl-btn,.tl-c-hosp .tl-btn{background:rgba(0,0,0,.55);border-color:rgba(255,255,255,.45);color:#fff}
+.tl-c-site .tl-btn:hover,.tl-c-hosp .tl-btn:hover{background:rgba(0,0,0,.75)}
+.tl-c-site .tl-sub{background:rgba(0,0,0,.6);border-radius:6px;padding:1px 6px}
+@media print{#results .tl-c.tl-c-site,#results .tl-c.tl-c-hosp{background:#fff}.tl-c-site .tl-v,.tl-c-hosp .tl-v{background:none;color:#000}}
+
+/* 経路編集（線を引っ張って経由地を追加） */
+.rte-open-row{margin:2px 0 10px}
+.rte-open{width:100%;font-size:1rem;padding:10px 14px}
+.rte-map{cursor:grab}
+.rte-map.on-line{cursor:copy}.rte-map.on-wp{cursor:move}
+.rte-map.dragging{cursor:grabbing}
+.rte-foot{flex-wrap:wrap}
+.rte-sum{flex:1;display:flex;gap:8px;flex-wrap:wrap;min-width:280px}
+.rte-chip{border-radius:8px;padding:4px 10px;font-weight:700;font-size:.95rem;border:1px solid}
+.rte-chip.l1{background:#4a2a2e;border-color:#ff6a60;color:#ffb3ad}
+.rte-chip.l2{background:#433b1f;border-color:#ffd60a;color:#ffe98a}
+.rte-chip.l3{background:#1d4150;border-color:#32d4ff;color:#a6ecff}
+.rte-chip b{font-family:var(--mono);font-size:1.05rem;color:#fff}
+html.touch .rte-foot .btn{min-height:44px}
+
+/* ヘッダー右上：iPadアプリのQRコード */
+.top-right{display:flex;align-items:center;gap:16px}
+.app-qr-btn{font-size:1rem;padding:8px 14px;background:#1d4150;border:2px solid var(--cyan);color:#dff7ff;font-weight:800}
+.app-qr-btn:hover{background:#255466}
+.app-qr-box{max-width:1100px;height:auto;max-height:96vh;overflow:auto}
+.app-qr-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;padding:6px 4px 10px}
+.app-qr-item{display:flex;gap:18px;align-items:center;background:#26313e;border:2px solid #56697d;border-radius:12px;padding:16px}
+.app-qr-code{background:#fff;border-radius:8px;padding:10px;flex:0 0 auto;width:220px;height:220px}
+.app-qr-code svg{width:100%;height:100%;display:block}
+.app-qr-side{display:flex;flex-direction:column;gap:10px;min-width:0}
+.app-qr-name{font-size:1.6rem;font-weight:900;color:#fff}
+.app-qr-url{font-family:var(--mono);font-size:.85rem;color:var(--muted);word-break:break-all}
+.app-qr-how{font-size:1.15rem;font-weight:800;color:#ffe36a;background:rgba(0,0,0,.35);border-left:5px solid var(--yellow);border-radius:6px;padding:8px 12px}
+@media (max-width:900px){.app-qr-list{grid-template-columns:minmax(0,1fr)}.top-right{gap:10px}.app-qr-btn{font-size:.9rem;padding:6px 10px}}
+@media print{.app-qr-btn{display:none}}
+
+/* iPad版（index.html の <html data-build="ipad">）ではPC用の表示をすべて隠す */
+html[data-build="ipad"] .pc-only{display:none!important}
