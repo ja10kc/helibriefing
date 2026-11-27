@@ -536,7 +536,7 @@
   function updateHints() {
     const s = parseCoord($("siteInput").value), h = parseCoord($("hospInput").value);
     hint($("siteHint"), s);
-    $("siteName").textContent = (!s.empty && siteMeta) ? (siteMeta.src === "preset" ? "登録地点：" + siteMeta.name
+    $("siteName").textContent = (!s.empty && siteMeta) ? (siteMeta.src === "import" ? "救助現場名：" + siteMeta.name + "（受け取った情報）" : siteMeta.src === "preset" ? "登録地点：" + siteMeta.name
       : "検索した地点：" + siteMeta.name + "（目安の位置です。必要に応じて「🗺 地図で指定」で微調整）") : "";
     hint($("hospHint"), h);
     if (h.empty) { $("hospHint").textContent = "搬送先未定 → 現場直行モード"; }
@@ -2737,36 +2737,138 @@
     });
     const obj = { v: 1, t: isoJst(st.time), p };
     const data = b64url(QR.utf8(JSON.stringify(obj)));
-    const url = (CFG.ipadAppUrl || "").trim();
+    const url = (CFG.ipadAppUrl || "https://ja10kc.github.io/rescue-nav/").trim();
     return { obj, text: url ? url + (url.includes("#") ? "&" : "#") + "hb1=" + data : "hb1:" + data, hasUrl: !!url };
+  }
+  // ブリーフィングアプリへ渡す「すべての情報」（hbf 形式 v1）
+  //  d: 出発地 [名称,緯度,経度]（null=拠点） r: 帰投 "base"|"dep"  s: 救助現場 [名称,緯度,経度]
+  //  h: 搬送先 [名称,緯度,経度]|null  w: 経由地 [[区間,名称,緯度,経度],…]（名称が空なら ""）
+  //  a: 区間の所要時間補正 [l1,l2,l3]  k: 引継ぎ時間  o: 救助活動の増減  t: 出発時刻 "HH:MM"
+  function buildBriefPayload(st) {
+    const r5 = (v) => Math.round(v * 1e5) / 1e5;   // 小数5桁（約1m）
+    const dsel = getDep();
+    const w = [];
+    [1, 2, 3].forEach((sec) => $("wpList" + sec).querySelectorAll(".wp-row").forEach((r) => {
+      const c = parseCoord(r.querySelector(".wp-coord").value);
+      if (c.lat !== undefined) w.push([sec, r.querySelector(".wp-name").value.trim(), r5(c.lat), r5(c.lon)]);
+    }));
+    const obj = {
+      v: 1, t0: isoJst(st.time),
+      d: dsel.isBase ? null : [dsel.p.name, r5(dsel.p.lat), r5(dsel.p.lon)],
+      r: getRetMode(),
+      s: [(siteMeta && siteMeta.name) || "", r5(st.site.lat), r5(st.site.lon)],
+      h: st.hosp ? [destMeta ? destMeta.name : "", r5(st.hosp.lat), r5(st.hosp.lon)] : null,
+      w, a: [legAdj.l1 || 0, legAdj.l2 || 0, legAdj.l3 || 0], k: tlHand, o: tlRescueOff, t: $("tlDep").value || ""
+    };
+    const data = b64url(QR.utf8(JSON.stringify(obj)));
+    const url = (CFG.briefAppUrl || "https://ja10kc.github.io/helibriefing/").trim();
+    return { obj, text: url + (url.includes("#") ? "&" : "#") + "hbf=" + data };
+  }
+  function qrPanel(k, text) {
+    let qr;
+    try { qr = QR.encode(QR.utf8(text)); }
+    catch (e) { $("qr" + k + "Svg").innerHTML = '<div class="warn">データが大きすぎてQRコードにできません。経由地の名称を短くするか、経由地を減らしてください</div>'; return null; }
+    $("qr" + k + "Svg").innerHTML = QR.toSvg(qr);
+    $("qr" + k + "Text").value = text;
+    const ob = $("qr" + k + "Open"); ob.href = text; ob.classList.toggle("hidden", !IS_TOUCH);
+    return qr;
   }
   function openIpadQr() {
     if (!state) return;
     blurAll();
-    const pl = buildIpadPayload(state);
-    let qr;
-    try { qr = QR.encode(QR.utf8(pl.text)); }
-    catch (e) { toast("データが大きすぎます。経由地の名称を短くしてください", true); return; }
-    $("qrSvg").innerHTML = QR.toSvg(qr);
+    const st = state;
+    // ① ナビアプリ（救助現場まで）
+    const pl = buildIpadPayload(st);
+    const q1 = qrPanel("Nav", pl.text);
     const kindJa = { B: "出発", W: "経由地", S: "救助現場" };
-    $("qrList").innerHTML = pl.obj.p.map((q, i) =>
-      "<tr><td>" + (i + 1) + '</td><td class="k ' + q[0] + '">' + kindJa[q[0]] + "</td><td>" + esc(q[1]) + '</td><td class="c">' +
-      fmtDMS(q[2], q[3]) + "</td></tr>").join("");
-    $("qrText").value = pl.text;
-    $("qrInfo").innerHTML = "ルート " + pl.obj.p.length + " 地点（往路のみ）　QR バージョン " + qr.version + "（" + qr.size + "×" + qr.size + "）・" + pl.text.length + " 文字" +
-      (qr.version > 25 ? '<br><span class="warn">QRが細かくなっています。読み取りにくい場合は経由地の名称を短くしてください</span>' : "");
-    $("qrUrlWarn").classList.toggle("hidden", pl.hasUrl);
-    const ob = $("qrOpen");
-    ob.classList.toggle("hidden", !pl.hasUrl);
-    if (pl.hasUrl) ob.href = pl.text;
+    $("qrNavList").innerHTML = "<table><thead><tr><th>順</th><th>種別</th><th>名称</th><th>座標</th></tr></thead><tbody>" +
+      pl.obj.p.map((q, i) => "<tr><td>" + (i + 1) + '</td><td class="k ' + q[0] + '">' + kindJa[q[0]] + "</td><td>" + esc(q[1]) + '</td><td class="c">' + fmtDMS(q[2], q[3]) + "</td></tr>").join("") +
+      "</tbody></table>";
+    if (q1) $("qrNavInfo").innerHTML = "往路 " + pl.obj.p.length + " 地点　QR バージョン " + q1.version + "（" + q1.size + "×" + q1.size + "）" +
+      (q1.version > 25 ? '<br><span class="warn">QRが細かくなっています。読み取りにくい場合は経由地の名称を短くしてください</span>' : "");
+    // ② ブリーフィングアプリ（すべての情報）
+    const bp = buildBriefPayload(st), o = bp.obj;
+    const q2 = qrPanel("Brief", bp.text);
+    const rows = [];
+    rows.push(["B", "出発", o.d ? o.d[0] : baseP.name + "（拠点）", o.d ? [o.d[1], o.d[2]] : [baseP.lat, baseP.lon]]);
+    o.w.filter((x) => x[0] === 1).forEach((x, i) => rows.push(["W", "経由地 1-" + (i + 1), x[1] || "（名称なし）", [x[2], x[3]]]));
+    rows.push(["S", "救助現場", o.s[0] || "救助現場", [o.s[1], o.s[2]]]);
+    o.w.filter((x) => x[0] === 2).forEach((x, i) => rows.push(["W", "経由地 2-" + (i + 1), x[1] || "（名称なし）", [x[2], x[3]]]));
+    if (o.h) rows.push(["H", "搬送先", o.h[0] || "搬送先", [o.h[1], o.h[2]]]);
+    o.w.filter((x) => x[0] === 3).forEach((x, i) => rows.push(["W", "経由地 3-" + (i + 1), x[1] || "（名称なし）", [x[2], x[3]]]));
+    rows.push(["R", "帰投", o.r === "dep" && o.d ? o.d[0] : baseP.name, null]);
+    $("qrBriefList").innerHTML = "<table><thead><tr><th>種別</th><th>名称</th><th>座標</th></tr></thead><tbody>" +
+      rows.map((r) => '<tr><td class="k ' + r[0] + '">' + r[1] + "</td><td>" + esc(r[2]) + '</td><td class="c">' + (r[3] ? fmtDMS(r[3][0], r[3][1]) : "") + "</td></tr>").join("") +
+      "</tbody></table>";
+    if (q2) $("qrBriefInfo").innerHTML = "地点 " + (rows.length - 1) + "　出発時刻 " + (o.t || "―") + "　引継ぎ " + o.k + "分" +
+      (o.o ? "　救助活動 " + (o.o > 0 ? "＋" : "−") + Math.abs(o.o) + "分" : "") + (o.a.some(Boolean) ? "　区間補正あり" : "") +
+      "<br>QR バージョン " + q2.version + "（" + q2.size + "×" + q2.size + "）" +
+      (q2.version > 25 ? '<br><span class="warn">QRが細かくなっています。読み取りにくい場合は経由地の名称を短くしてください</span>' : "");
     $("qrModal").classList.remove("hidden");
   }
   function closeIpadQr() { $("qrModal").classList.add("hidden"); }
   $("ipadQrBtn").addEventListener("click", openIpadQr);
   $("qrClose").addEventListener("click", closeIpadQr);
-  $("qrModal").addEventListener("click", (e) => { if (e.target.id === "qrModal") closeIpadQr(); });
+  $("qrModal").addEventListener("click", (e) => {
+    if (e.target.id === "qrModal") closeIpadQr();
+    const c = e.target.closest("[data-copy]"); if (c) copyText($(c.dataset.copy).value);
+  });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("qrModal").classList.contains("hidden")) closeIpadQr(); });
-  $("qrCopy").addEventListener("click", () => copyText($("qrText").value));
+
+  /* ブリーフィングアプリとして受け取る：URL の #hbf=…（iPad連携QRの「ブリーフィングアプリへ」）
+   *  すべての入力を復元して実行する */
+  function b64urlDecodeText(s) {
+    s = s.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "=";
+    const bin = atob(s), u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return new TextDecoder("utf-8").decode(u8);
+  }
+  function importBrief(o) {
+    const ct = (a, b) => coordText(a, b);
+    // 出発地・帰投
+    if (o.d) {
+      const pi = DEP_PRESETS.findIndex((d) => d.name === o.d[0] && Math.abs(d.lat - o.d[1]) < 1e-4 && Math.abs(d.lon - o.d[2]) < 1e-4);
+      if (pi >= 0) $("depSelect").value = "p" + pi;
+      else { $("depSelect").value = "custom"; $("depName").value = o.d[0] || ""; $("depInput").value = ct(o.d[1], o.d[2]); }
+    } else $("depSelect").value = "base";
+    const rr = document.querySelector('input[name="retMode"][value="' + (o.r === "dep" ? "dep" : "base") + '"]'); if (rr) rr.checked = true;
+    updateDep();
+    // 救助現場
+    $("siteInput").value = ct(o.s[1], o.s[2]);
+    $("siteInput").dispatchEvent(new Event("input", { bubbles: true }));
+    if (o.s[0]) siteMeta = { name: o.s[0], src: "import", coordText: $("siteInput").value };
+    // 搬送先（登録済みの病院・DPなら一覧から選ぶ）
+    if (o.h) {
+      const di = DEST.findIndex((d) => Math.abs(d.lat - o.h[1]) < 1e-4 && Math.abs(d.lon - o.h[2]) < 1e-4);
+      if (di >= 0) { const sel = $("hospPreset"); sel.value = String(di); sel.dispatchEvent(new Event("change", { bubbles: true })); }
+      else setDest({ name: o.h[0] || "搬送先", lat: o.h[1], lon: o.h[2], note: "", verified: true, type: "geo", fromGeo: false });
+    } else { $("hospInput").value = ""; $("hospInput").dispatchEvent(new Event("input", { bubbles: true })); }
+    // 経由地
+    [1, 2, 3].forEach((sec) => $("wpList" + sec).querySelectorAll(".wp-row").forEach((r) => r.remove()));
+    (o.w || []).forEach((x) => addWpRow(x[0], { name: x[1] || "", coord: ct(x[2], x[3]) }));
+    renumberWps();
+    // 時間設定
+    legAdj.l1 = (o.a && o.a[0]) || 0; legAdj.l2 = (o.a && o.a[1]) || 0; legAdj.l3 = (o.a && o.a[2]) || 0;
+    if (typeof o.k === "number") tlHand = o.k;
+    if (typeof o.o === "number") tlRescueOff = o.o;
+    if (o.t) $("tlDep").value = o.t;
+    updateHints();
+    run();
+    toast("ブリーフィング情報を受け取りました（" + (o.t0 ? o.t0.replace("T", " ").slice(0, 16) + " 作成" : "") + "）");
+  }
+  (function checkBriefHash() {
+    const m = (location.hash || "").match(/[#&]hbf=([A-Za-z0-9_-]+)/);
+    if (!m) return;
+    try {
+      const o = JSON.parse(b64urlDecodeText(m[1]));
+      if (!o || o.v !== 1 || !o.s) throw new Error("形式が違います");
+      setTimeout(() => {
+        importBrief(o);
+        try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { /* file:// など */ }
+      }, 0);
+    } catch (e) { toast("受け取った情報を読み込めませんでした：" + e.message, true); }
+  })();
+
 
   /* ------------------------------------------------------------------
    *  救助現場の風（地上・上空1500ft）
@@ -2916,6 +3018,58 @@
   const hhmm = (d) => pad2(d.getHours()) + ":" + pad2(d.getMinutes());
   function nowHHMM() { const d = new Date(); return hhmm(d); }
 
+  /* タイムラインの表示内容を作る（共有ファイルでもそのまま使うため、外の変数を使わない純粋な関数にしている）
+   *  D: { l1,l2,l3（各区間の飛行分）, hosp, act（燃料から求めた救助活動時間）, off（救助活動の増減）, hand（引継ぎ）,
+   *       limit（燃料での飛行可能時間）, dep "HH:MM", lpm（ℓ/分）, bw（帯の幅px） } */
+  function tlView(D) {
+    const p2 = (n) => String(n).padStart(2, "0");
+    const hm = (d) => p2(d.getHours()) + ":" + p2(d.getMinutes());
+    const rescue = Math.max(0, D.act + D.off);
+    const sub = D.act < 0 ? '<span class="bad">燃料不足（救助活動時間 −' + (-D.act) + "分）</span>" :
+      D.off ? '<span class="on">自動値 ' + D.act + "分から " + (D.off > 0 ? "＋" : "−") + Math.abs(D.off) + '分</span> <button type="button" class="ete-reset" data-tl="rescue" data-d="0">自動に戻す</button>' : "";
+    const segs = [{ cls: "l1", min: D.l1, name: "往路" }, { cls: "rescue", min: rescue, name: "救助活動" }];
+    if (D.hosp) segs.push({ cls: "l2", min: D.l2, name: "搬送" }, { cls: "hand", min: D.hand, name: "引継ぎ" }, { cls: "l3", min: D.l3, name: "帰投" });
+    else segs.push({ cls: "l3", min: D.l3, name: "帰投" });
+    const used = segs.reduce((a, x) => a + x.min, 0), limit = D.limit, spare = limit - used;
+    const [hh, mm] = D.dep.split(":").map(Number);
+    const t0 = new Date(); t0.setHours(hh, mm, 0, 0);
+    const at = (min, up) => new Date(t0.getTime() + (up ? Math.ceil(min) : Math.floor(min)) * 60000);
+    let cum = 0; const marks = [];
+    segs.forEach((x) => { cum += x.min; marks.push(cum); });
+    const spareMin = spare >= 0 ? Math.floor(spare) : -Math.ceil(-spare);
+    const span = Math.max(limit, used) || 1, pct = (m) => m / span * 100;
+    let bar = "";
+    segs.forEach((x) => {
+      if (x.min <= 0) return;
+      const w = pct(x.min);
+      bar += '<div class="tl-seg ' + x.cls + '" style="width:' + w + '%" title="' + x.name + " " + Math.round(x.min) + '分">' +
+        (w >= 7 ? x.name + " " + Math.round(x.min) + "分" : w >= 3.5 ? Math.round(x.min) : "") + "</div>";
+    });
+    if (spare > 0) bar += '<div class="tl-seg spare" style="width:' + pct(spare) + '%">' + (pct(spare) >= 7 ? "残り " + spareMin + "分" : "") + "</div>";
+    bar += '<div class="tl-lim' + (spare < 0 ? " bad" : "") + '" style="left:calc(' + pct(limit) + '% - 1px)" title="燃料限界"></div>';
+    // 時刻目盛（重なる時刻は下の段へ、最大3段）
+    const bw = D.bw || 800, TW = 118, SP = 10, ms = [];
+    [0].concat(marks, [limit]).sort((a, b) => a - b).forEach((m) => { if (!ms.some((x) => Math.abs(x - m) < 0.01)) ms.push(m); });
+    const rowEnd = []; let axis = "", rows = 1;
+    ms.forEach((m) => {
+      const pp = pct(m), x = pp / 100 * bw;
+      const al = x < TW / 2 ? "first" : x > bw - TW / 2 ? "last" : "";
+      const x0 = al === "first" ? x : al === "last" ? x - TW : x - TW / 2;
+      let r = 0;
+      while (r < 3 && rowEnd[r] != null && rowEnd[r] + SP > x0) r++;
+      if (r >= 3) r = 2;
+      rowEnd[r] = x0 + TW; rows = Math.max(rows, r + 1);
+      axis += '<span class="tl-tick' + (al ? " " + al : "") + (m === limit ? " lim" + (spare < 0 ? " bad" : "") : "") + '" style="left:' + pp + "%;top:" + (r * 48 + 6) + "px;--up:" + (r * 48 + 10) + 'px">' +
+        hm(at(m, m !== limit && m !== 0)) + "</span>";
+    });
+    const fly = D.l1 + (D.hosp ? D.l2 : 0) + D.l3;
+    const sum = "飛行 <b>" + fly + "分</b>　＋　救助活動 <b>" + rescue + "分</b>" + (D.hosp ? "　＋　引継ぎ <b>" + D.hand + "分</b>" : "") +
+      "　＝　<b>" + Math.ceil(used) + "分</b>（燃料での飛行可能時間 " + limit + "分）<br>" +
+      (spare >= 0 ? '<span class="ok">燃料限界まで 残り <b>' + spareMin + "分</b></span>"
+                  : '<span class="bad">⚠ 燃料限界を <b>' + (-spareMin) + '分</b> 超過しています</span><span class="fuel-add">　' + Math.round(-spareMin * D.lpm).toLocaleString() + "ℓ燃料を追加してください。</span>");
+    return { rescue, sub, bar, axis, axisH: rows * 48 + 12, sum };
+  }
+
   function renderTimeline(st) {
     if (!st) return;
     if (!$("tlDep").value) $("tlDep").value = nowHHMM();
@@ -2923,76 +3077,15 @@
     const fl = P.legs;
     const hosp = !!st.hosp;
     $("tlHandCtrl").classList.toggle("hidden", !hosp);
-    // 救助活動＝救助活動時間（燃料から自動算出）＋ボタンでの増減
-    const rescue = rescueOf(P);
-    $("tlRescue").textContent = rescue + "分";
-    $("tlRescueSub").innerHTML = P.act < 0 ? '<span class="bad">燃料不足（救助活動時間 −' + (-P.act) + "分）</span>" :
-      tlRescueOff ? '<span class="on">自動値 ' + P.act + "分から " + adjTxt(tlRescueOff) + '</span> <button type="button" class="ete-reset" data-tl="rescue" data-d="0">自動に戻す</button>'
-                  : "";
+    const V = tlView({ l1: fl[0].min, l2: hosp ? fl[1].min : 0, l3: hosp ? fl[2].min : fl[1].min, hosp, act: P.act, off: tlRescueOff,
+      hand: tlHand, limit: P.limit, dep: $("tlDep").value || nowHHMM(), lpm: LPM(), bw: $("tlBar").clientWidth || 800 });
+    $("tlRescue").textContent = V.rescue + "分";
+    $("tlRescueSub").innerHTML = V.sub;
     $("tlHand").textContent = tlHand + "分";
-
-    // 区間の並び
-    const segs = [{ k: "fly", cls: "l1", min: fl[0].min, name: "往路" }, { k: "rescue", cls: "rescue", min: rescue, name: "救助活動" }];
-    if (hosp) segs.push({ k: "fly", cls: "l2", min: fl[1].min, name: "搬送" }, { k: "hand", cls: "hand", min: tlHand, name: "引継ぎ" },
-                        { k: "fly", cls: "l3", min: fl[2].min, name: "帰投" });
-    else segs.push({ k: "fly", cls: "l3", min: fl[1].min, name: "帰投" });
-    const used = segs.reduce((a, s) => a + s.min, 0);
-    const limit = P.limit;
-    const spare = limit - used;
-
-    // 時刻
-    const [hh, mm] = ($("tlDep").value || nowHHMM()).split(":").map(Number);
-    const t0 = new Date(); t0.setHours(hh, mm, 0, 0);
-    const at = (min, up) => new Date(t0.getTime() + (up ? Math.ceil(min) : Math.floor(min)) * 60000);   // 到着は切り上げ（安全側）
-    let cum = 0;
-    const marks = [];   // 各区間の終了時刻
-    segs.forEach((s) => { cum += s.min; s.end = cum; marks.push(cum); });
-
-    const spareMin = spare >= 0 ? Math.floor(spare) : -Math.ceil(-spare);
-
-    // 帯グラフ
-    const span = Math.max(limit, used) || 1;
-    const pct = (m) => (m / span * 100);
-    let bar = "";
-    segs.forEach((s) => {
-      if (s.min <= 0) return;
-      const w = pct(s.min);
-      bar += '<div class="tl-seg ' + s.cls + '" style="width:' + w + '%" title="' + s.name + " " + Math.round(s.min) + '分">' +
-        (w >= 7 ? s.name + " " + Math.round(s.min) + "分" : w >= 3.5 ? Math.round(s.min) : "") + "</div>";
-    });
-    if (spare > 0) bar += '<div class="tl-seg spare" style="width:' + pct(spare) + '%">' + (pct(spare) >= 7 ? "残り " + spareMin + "分" : "") + "</div>";
-    bar += '<div class="tl-lim' + (spare < 0 ? " bad" : "") + '" style="left:calc(' + pct(limit) + '% - 1px)" title="燃料限界"></div>';
-    $("tlBar").innerHTML = bar;
-    // 時刻目盛：帯の実際の幅（px）で各時刻の表示範囲を計算（同じ時刻は1つにまとめる）
-    const bw = $("tlBar").clientWidth || 800, TW = 118, SP = 10;   // 1つの時刻の幅（約）・最小間隔
-    const ms = [];
-    [0].concat(marks, [limit]).sort((a, b) => a - b).forEach((m) => { if (!ms.some((x) => Math.abs(x - m) < 0.01)) ms.push(m); });
-    const pts = ms.map((m) => {
-      const p = pct(m), x = p / 100 * bw;
-      const al = x < TW / 2 ? "first" : x > bw - TW / 2 ? "last" : "";
-      const x0 = al === "first" ? x : al === "last" ? x - TW : x - TW / 2;
-      return { m, p, al, x0, x1: x0 + TW };
-    });
-    // 重なる時刻は下の段へずらして、すべての時刻を表示（最大3段）
-    const rowEnd = [];
-    let ax = "", rows = 1;
-    pts.forEach((t) => {
-      let r = 0;
-      while (r < 3 && rowEnd[r] != null && rowEnd[r] + SP > t.x0) r++;
-      if (r >= 3) r = 2;
-      rowEnd[r] = t.x1; rows = Math.max(rows, r + 1);
-      ax += '<span class="tl-tick' + (t.al ? " " + t.al : "") + (t.m === limit ? " lim" + (spare < 0 ? " bad" : "") : "") + '" style="left:' + t.p + "%;top:" + (r * 48 + 6) + "px;--up:" + (r * 48 + 10) + 'px">' +
-        hhmm(at(t.m, t.m !== limit && t.m !== 0)) + "</span>";
-    });
-    $("tlAxis").style.height = (rows * 48 + 12) + "px";
-    $("tlAxis").innerHTML = ax;
-
-    // まとめ
-    const flyAdj = fl.reduce((a, f) => a + f.min, 0);
-    $("tlSum").innerHTML = "飛行 <b>" + Math.round(flyAdj) + "分</b>　＋　救助活動 <b>" + rescue + "分</b>" + (hosp ? "　＋　引継ぎ <b>" + tlHand + "分</b>" : "") +
-      "　＝　<b>" + Math.ceil(used) + "分</b>（燃料での飛行可能時間 " + limit + "分）<br>" +
-      (spare >= 0 ? '<span class="ok">燃料限界まで 残り <b>' + spareMin + "分</b></span>"
-                  : '<span class="bad">⚠ 燃料限界を <b>' + (-spareMin) + "分</b> 超過しています</span>" + fuelAddHtml(-spareMin));
+    $("tlBar").innerHTML = V.bar;
+    $("tlAxis").style.height = V.axisH + "px";
+    $("tlAxis").innerHTML = V.axis;
+    $("tlSum").innerHTML = V.sum;
     $("tlNote").textContent = "";
   }
   $("tlDep").addEventListener("change", () => renderTimeline(state));
@@ -3037,6 +3130,289 @@
   $("appQrClose").addEventListener("click", closeAppQr);
   $("appQr").addEventListener("click", (e) => { if (e.target.id === "appQr") closeAppQr(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("appQr").classList.contains("hidden")) { e.preventDefault(); closeAppQr(); } }, true);
+
+
+  /* ------------------------------------------------------------------
+   *  隊員への共有（📧 隊員へ共有）
+   *   共有用ファイル（HTML 1つ）を保存 → メール作成画面（宛先・件名・本文入り）を開く
+   *   共有ファイルの内容：全行程の時間配分（タイムライン：出発時刻・救助活動・引継ぎを隊員側でも変更可）、
+   *   全行程合計距離、救助活動時間、病院での引継ぎ時間、
+   *   ルート図（画像＝操作なし。標準地図＋陰影起伏＋管制圏・情報圏＋特別管制区、全体表示）、
+   *   Google Earth Pro用KMLのダウンロードボタン
+   * ------------------------------------------------------------------ */
+  // ルート図を画像にする
+  async function shareMapImage(W, H) {
+    const st = state;
+    const saved = { layer: mapView.layer, hill: mapView.hill, as: Object.assign({}, asOn) };
+    mapView.layer = "std"; mapView.hill = true;
+    Object.keys(asOn).forEach((k) => { asOn[k] = (k === "kansei" || k === "tokubetsu"); });
+    const pad = 80, pts = [st.dep, st.ret, st.site].concat(st.hosp ? [st.hosp] : [], st.wps || []);
+    let z = MAP_MAX_Z - 2;
+    for (; z > MAP_MIN_Z; z--) {
+      const xs = pts.map((p) => wx(p.lon, z)), ys = pts.map((p) => wy(p.lat, z));
+      if (Math.max(...xs) - Math.min(...xs) <= W - pad * 2 && Math.max(...ys) - Math.min(...ys) <= H - pad * 2) break;
+    }
+    const xs = pts.map((p) => wx(p.lon, z)), ys = pts.map((p) => wy(p.lat, z));
+    const left = (Math.max(...xs) + Math.min(...xs)) / 2 - W / 2, top = (Math.max(...ys) + Math.min(...ys)) / 2 - H / 2;
+    let svgInner = "";
+    try {
+      const nw = unproj(left, top, z), se = unproj(left + W, top + H, z);
+      await Promise.race([asLoad(AS_LAYERS.filter((L) => asOn[L.key]), asTilesForBBox(se.lat, nw.lon, nw.lat, se.lon)).catch(() => {}),
+                          new Promise((r) => setTimeout(r, 10000))]);
+      drawOverlay(W, H, left, top, z);
+      svgInner = $("mapSvg").innerHTML;
+    } finally {
+      mapView.layer = saved.layer; mapView.hill = saved.hill; Object.assign(asOn, saved.as);
+      if (mapView.inited) renderMap();
+    }
+    // 画像は2倍の解像度で作る（タイルは1段細かいズーム、文字・線は2倍に拡大して描画）→ 縮小表示しても文字がつぶれない
+    const R = 2, W2 = W * R, H2 = H * R, L2 = left * R, T2 = top * R, z2 = z + 1;
+    const cv = document.createElement("canvas"); cv.width = W2; cv.height = H2;
+    const g = cv.getContext("2d");
+    g.fillStyle = "#dfe3e6"; g.fillRect(0, 0, W2, H2);
+    const loadImg = (src, cors) => new Promise((res) => {
+      const im = new Image(); if (cors) im.crossOrigin = "anonymous";
+      const t = setTimeout(() => res(null), 12000);
+      im.onload = () => { clearTimeout(t); res(im); }; im.onerror = () => { clearTimeout(t); res(null); };
+      im.src = src;
+    });
+    let ok = 0;
+    const layer = async (def, alpha) => {
+      const tz = Math.min(z2, def.max), sc = Math.pow(2, z2 - tz), ts = TILE * sc, n = Math.pow(2, tz);
+      const jobs = [];
+      for (let ty = Math.max(0, Math.floor(T2 / ts)); ty <= Math.min(n - 1, Math.floor((T2 + H2) / ts)); ty++)
+        for (let tx = Math.floor(L2 / ts); tx <= Math.floor((L2 + W2) / ts); tx++) {
+          const src = def.url.replace("{z}", tz).replace("{x}", ((tx % n) + n) % n).replace("{y}", ty);
+          jobs.push(loadImg(src, true).then((im) => ({ im, x: tx * ts - L2, y: ty * ts - T2, s: ts })));
+        }
+      (await Promise.all(jobs)).forEach((t) => {
+        if (!t.im) return;
+        ok++; g.globalAlpha = alpha; g.drawImage(t.im, Math.round(t.x), Math.round(t.y), Math.ceil(t.s), Math.ceil(t.s));
+      });
+      g.globalAlpha = 1;
+    };
+    await layer(MAP_LAYERS.std, 1);
+    await layer(HILLSHADE, 0.45);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W2 + '" height="' + H2 + '" viewBox="0 0 ' + W + " " + H +
+      '" font-family="Meiryo,\'Yu Gothic UI\',\'Hiragino Sans\',\'Noto Sans CJK JP\',\'Noto Sans JP\',sans-serif">' + svgInner + "</svg>";
+    const ov = await loadImg("data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg), false);
+    if (ov) g.drawImage(ov, 0, 0);
+    if (!ok) {
+      g.fillStyle = "rgba(0,0,0,.7)"; g.fillRect(W2 / 2 - 640, H2 - 128, 1280, 84);
+      g.fillStyle = "#fff"; g.font = "bold 36px sans-serif"; g.textAlign = "center";
+      g.fillText("背景地図を取得できませんでした（オフライン）— 経路のみ", W2 / 2, H2 - 72);
+    }
+    try { return { url: cv.toDataURL("image/jpeg", 0.88), tiles: ok }; }
+    catch (e) { return { url: "", tiles: 0, err: e.message }; }
+  }
+
+  // 共有ファイルの中で動く部分（外の変数を使わない。tlView と一緒に文字列として埋め込む）
+  function shareViewerMain(D, tlView) {
+    const $ = (id) => document.getElementById(id);
+    let off = D.off, hand = D.hand;
+    const p2 = (n) => String(n).padStart(2, "0");
+    const now = () => { const d = new Date(); return p2(d.getHours()) + ":" + p2(d.getMinutes()); };
+    $("tlDep").value = D.dep || now();
+    const actOf = () => D.limit - D.fly - (D.hosp ? hand : 0);
+    function render() {
+      const act = actOf();
+      const V = tlView({ l1: D.l1, l2: D.l2, l3: D.l3, hosp: D.hosp, act, off, hand, limit: D.limit, dep: $("tlDep").value || now(), lpm: D.lpm, bw: $("tlBar").clientWidth || 800 });
+      $("tlHandCtrl").classList.toggle("hidden", !D.hosp);
+      $("tlRescue").textContent = V.rescue + "分"; $("tlRescueSub").innerHTML = V.sub; $("tlHand").textContent = hand + "分";
+      $("tlBar").innerHTML = V.bar; $("tlAxis").style.height = V.axisH + "px"; $("tlAxis").innerHTML = V.axis; $("tlSum").innerHTML = V.sum;
+      const hm = (m) => { const a = Math.abs(m); return (a >= 60 ? Math.floor(a / 60) + "時間" : "") + (a % 60) + "分"; };
+      const box = $("actBox"), rescue = V.rescue, short = act < 0;
+      box.className = "act-box" + (short ? " danger" : rescue < D.caution ? " caution" : "");
+      box.innerHTML = '<div class="act-head">救助活動時間</div><div class="act-val">' + hm(rescue) + (rescue >= 60 ? "<small>（" + rescue + "分）</small>" : "") + "</div>" +
+        (short ? '<div class="act-alert">⚠ 燃料不足：飛行時間' + (D.hosp ? "＋引継ぎ時間" : "") + "が飛行可能時間を " + (-act) + ' 分超えています<span class="fuel-add">　' + Math.round(-act * D.lpm).toLocaleString() + "ℓ燃料を追加してください。</span></div>"
+               : rescue < D.caution ? '<div class="act-alert">⚠ 救助活動時間が ' + D.caution + " 分未満です</div>" : "") +
+        '<div class="act-head act-head2">病院での引継ぎ時間</div>' +
+        (D.hosp ? '<div class="act-val hand">' + hm(hand) + "</div>" : '<div class="act-none">なし（搬送先未定）</div>');
+    }
+    $("tlCard").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-tl]"); if (!b) return;
+      const d = +b.dataset.d;
+      if (b.dataset.tl === "rescue") off = d === 0 ? 0 : Math.max(-Math.max(0, actOf()), Math.min(120, off + d));
+      else hand = Math.max(0, Math.min(180, hand + d));
+      render();
+    });
+    $("tlDep").addEventListener("input", render); $("tlDep").addEventListener("change", render);
+    $("tlNow").addEventListener("click", () => { $("tlDep").value = now(); render(); });
+    let rz = 0; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(render, 150); });
+    $("shKml").addEventListener("click", () => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([D.kml], { type: "application/vnd.google-earth.kml+xml" }));
+      a.download = D.kmlName; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    });
+    const help = $("kmlHelp");
+    $("shKmlHelp").addEventListener("click", () => help.classList.remove("hidden"));
+    $("kmlHelpClose").addEventListener("click", () => help.classList.add("hidden"));
+    help.addEventListener("click", (e) => { if (e.target === help) help.classList.add("hidden"); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") help.classList.add("hidden"); });
+    render();
+  }
+
+
+  /* ------------------------------------------------------------------
+   *  共有メールの配信先（✉ 配信先）
+   *   操縦士のPCのブラウザ内（localStorage）に保存。初回は config.js の shareMailTo を読み込む
+   *   1件 = { name: "名前（任意）", addr: "メールアドレス", on: true（送る） }
+   * ------------------------------------------------------------------ */
+  const MT_KEY = "heliBriefing.shareMailTo.v1";
+  const MT_RE = /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/;
+  function mtLoad() {
+    try {
+      const a = JSON.parse(localStorage.getItem(MT_KEY) || "null");
+      if (Array.isArray(a)) return a.filter((m) => m && m.addr).map((m) => ({ name: m.name || "", addr: m.addr, on: m.on !== false }));
+    } catch (e) { /* 読めないときは config.js から */ }
+    return (CFG.shareMailTo || []).filter(Boolean).map((x) => typeof x === "string" ? { name: "", addr: x.trim(), on: true }
+      : { name: x.name || "", addr: (x.addr || x.address || "").trim(), on: x.on !== false }).filter((m) => m.addr);
+  }
+  function mtSave(list) {
+    try { localStorage.setItem(MT_KEY, JSON.stringify(list)); return true; } catch (e) { return false; }
+  }
+  // 共有メールの宛先（送る にチェックがある人）
+  function shareRecipients() { return mtLoad().filter((m) => m.on && MT_RE.test(m.addr)).map((m) => m.addr); }
+
+  let mtWork = [];
+  function mtRender(focusLast) {
+    const tb = $("mtList");
+    tb.innerHTML = mtWork.map((m, i) =>
+      '<tr data-i="' + i + '"' + (m.on ? "" : ' class="off"') + '>' +
+        '<td><input type="checkbox" data-f="on"' + (m.on ? " checked" : "") + ' title="この人に送る"></td>' +
+        '<td><input type="text" data-f="name" value="' + esc(m.name) + '" placeholder="例：山田" maxlength="30" autocomplete="off"></td>' +
+        '<td><input type="email" data-f="addr" value="' + esc(m.addr) + '" placeholder="例：yamada@xxx.lg.jp" autocomplete="off" spellcheck="false"' +
+          (m.addr && !MT_RE.test(m.addr) ? ' class="bad"' : "") + "></td>" +
+        '<td><button type="button" class="btn ghost" data-del="' + i + '" title="削除">🗑</button></td></tr>').join("");
+    $("mtEmpty").classList.toggle("hidden", mtWork.length > 0);
+    mtCount();
+    if (focusLast) { const ins = tb.querySelectorAll('input[data-f="addr"]'); if (ins.length) ins[ins.length - 1].focus(); }
+  }
+  function mtCount() {
+    const on = mtWork.filter((m) => m.on && MT_RE.test(m.addr)).length;
+    $("mtCount").textContent = "登録 " + mtWork.length + " 件／送る " + on + " 件";
+  }
+  function mtOpen() {
+    blurAll();
+    mtWork = mtLoad().map((m) => Object.assign({}, m));
+    $("mtMsg").textContent = "";
+    mtRender();
+    $("mailTo").classList.remove("hidden");
+  }
+  const mtClose = () => $("mailTo").classList.add("hidden");
+  $("mailToBtn").addEventListener("click", mtOpen);
+  $("mailToClose").addEventListener("click", mtClose);
+  $("mtCancel").addEventListener("click", mtClose);
+  $("mailTo").addEventListener("click", (e) => { if (e.target.id === "mailTo") mtClose(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("mailTo").classList.contains("hidden")) { e.preventDefault(); mtClose(); } }, true);
+  $("mtAdd").addEventListener("click", () => { mtWork.push({ name: "", addr: "", on: true }); mtRender(true); });
+  $("mtAll").addEventListener("click", () => { mtWork.forEach((m) => { m.on = true; }); mtRender(); });
+  $("mtNone").addEventListener("click", () => { mtWork.forEach((m) => { m.on = false; }); mtRender(); });
+  $("mtList").addEventListener("input", (e) => {
+    const tr = e.target.closest("tr"); if (!tr) return;
+    const m = mtWork[+tr.dataset.i], f = e.target.dataset.f;
+    if (f === "on") { m.on = e.target.checked; tr.classList.toggle("off", !m.on); }
+    else if (f === "name") m.name = e.target.value;
+    else if (f === "addr") { m.addr = e.target.value.trim(); e.target.classList.toggle("bad", !!m.addr && !MT_RE.test(m.addr)); }
+    mtCount();
+  });
+  $("mtList").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-del]"); if (!b) return;
+    const m = mtWork[+b.dataset.del];
+    if ((m.addr || m.name) && !window.confirm("「" + (m.name || m.addr) + "」を配信先から削除しますか？")) return;
+    mtWork.splice(+b.dataset.del, 1); mtRender();
+  });
+  $("mtList").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches('input[data-f="addr"]')) { e.preventDefault(); $("mtAdd").click(); }
+  });
+  $("mtSave").addEventListener("click", () => {
+    const list = mtWork.map((m) => ({ name: (m.name || "").trim(), addr: (m.addr || "").trim(), on: !!m.on })).filter((m) => m.addr || m.name);
+    const bad = list.filter((m) => !MT_RE.test(m.addr));
+    if (bad.length) { $("mtMsg").textContent = "⚠ メールアドレスの形が正しくない行があります（赤枠）：" + bad.map((m) => m.name || m.addr || "（空欄）").join("、"); return; }
+    const seen = new Set(), dup = list.filter((m) => { const k = m.addr.toLowerCase(); if (seen.has(k)) return true; seen.add(k); return false; });
+    if (dup.length) { $("mtMsg").textContent = "⚠ 同じアドレスが2回以上登録されています：" + dup.map((m) => m.addr).join("、"); return; }
+    if (!mtSave(list)) { $("mtMsg").textContent = "⚠ このPCに保存できませんでした（ブラウザの設定を確認してください）"; return; }
+    mtClose();
+    toast("配信先を保存しました（送る " + list.filter((m) => m.on).length + " 件）");
+  });
+  $("mtBackup").addEventListener("click", async () => {
+    const txt = "  shareMailTo: [\n" + mtWork.filter((m) => m.addr).map((m) => '    { name: "' + (m.name || "").replace(/"/g, "") + '", addr: "' + m.addr + '"' + (m.on ? "" : ", on: false") + " },").join("\n") + "\n  ],";
+    let ok = false;
+    try { await navigator.clipboard.writeText(txt); ok = true; } catch (e) {
+      const ta = document.createElement("textarea"); ta.value = txt; document.body.appendChild(ta); ta.select();
+      try { ok = document.execCommand("copy"); } catch (e2) { ok = false; }
+      ta.remove();
+    }
+    toast(ok ? "配信先を config.js の形式でコピーしました（予備として config.js に貼り付けて保存できます）" : "コピーできませんでした", !ok);
+  });
+
+  async function shareBuild() {
+    if (!state) { toast("先に「実行」してください", true); return; }
+    const btn = $("shareBtn"); btn.disabled = true;
+    toast("共有用ファイルを作成中です（地図の取得に数秒かかります）…");
+    try {
+      if (state.asState === "loading" && state.asPromise) await state.asPromise;
+      const st = state, P = planTimes(st), hosp = !!st.hosp, fl = P.legs;
+      const img = await shareMapImage(1000, 650);
+      // KML（管制圏・情報圏と特別管制区を表示状態で作成）
+      const savedAs = Object.assign({}, asOn);
+      Object.keys(asOn).forEach((k) => { asOn[k] = (k === "kansei" || k === "tokubetsu"); });
+      let kml; try { kml = buildKml(st, false); } finally { Object.assign(asOn, savedAs); }
+      const d = new Date(), ts = d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + "_" + pad2(d.getHours()) + pad2(d.getMinutes());
+      const dateTxt = d.getFullYear() + "/" + pad2(d.getMonth() + 1) + "/" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+      const siteName = (siteMeta && siteMeta.name) || "救助現場";
+      const routeTxt = [st.dep.name || "出発地", siteName + "（救助現場）"].concat(hosp ? [(destMeta ? destMeta.name : "搬送先") + "（搬送先）"] : [], [(st.ret.name || "帰投先") + "（帰投）"]).join(" → ");
+      const D = {
+        l1: fl[0].min, l2: hosp ? fl[1].min : 0, l3: hosp ? fl[2].min : fl[1].min, hosp,
+        fly: fl.reduce((a, f) => a + f.min, 0), limit: P.limit, off: tlRescueOff, hand: tlHand,
+        dep: $("tlDep").value || nowHHMM(), lpm: LPM(), caution: +CFG.activityCautionMin || 15,
+        kml, kmlName: "briefing_" + ts + (hosp ? "_3pt" : "_direct") + ".kml"
+      };
+      const tl = $("tlCard").cloneNode(true);
+      const depI = tl.querySelector("#tlDep"); if (depI) depI.setAttribute("value", D.dep);
+      const json = JSON.stringify(D).replace(/</g, "\\u003c");
+      const body =
+        '<header class="top"><div class="brand"><span class="brand-mark">HEMS</span><div><h1>出動前ブリーフィング（共有）</h1>' +
+        '<p class="sub">作成 ' + esc(dateTxt) + "　" + esc(routeTxt) + "</p></div></div></header>" +
+        '<main class="share-main"><section id="results">' + tl.outerHTML +
+        '<div class="bottom"><div class="card total" id="totalCard"><div class="card-head">全行程 合計距離（経由地を含む）</div>' +
+        '<div class="total-val">' + $("totalVal").innerHTML + '</div><div class="total-sub">' + $("totalSub").innerHTML + '</div><div class="act-box" id="actBox"></div></div>' +
+        '<div class="card schematic"><div class="card-head share-map-head"><span>ルート図（地理院地図・真北上）</span>' +
+        '<span class="share-map-btns"><button type="button" class="btn primary" id="shKml">🌏 Google Earth Pro用KMLをダウンロード</button>' +
+        '<button type="button" class="btn ghost" id="shKmlHelp">❓ 自動で開く設定</button></span></div>' +
+        (img.url ? '<img class="share-map" alt="ルート図" src="' + img.url + '">' : '<div class="share-map-ng">ルート図の画像を作成できませんでした</div>') +
+        '<div class="share-map-note">標準地図＋陰影起伏／空域：管制圏・情報圏（青）・特別管制区（橙）／出典：地理院タイル、地理院地図掲載の航空局空域データ</div>' +
+        "</div></div></section></main>" + $("kmlHelp").outerHTML;
+      const html = '<!DOCTYPE html>\n<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+        "<title>ブリーフィング共有 " + esc(dateTxt) + "</title><style>" + (window.HB_SHARE_CSS || "") + '</style></head><body class="share-view">' + body +
+        "<script>window.HB_SHARE=" + json + ";(" + shareViewerMain.toString() + ")(window.HB_SHARE," + tlView.toString() + ");<\/script></body></html>";
+      const fname = "ブリーフィング共有_" + ts + ".html";
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+      a.download = fname; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      // メール作成画面（宛先・件名・本文入り）
+      const rcpt = shareRecipients();
+      const to = rcpt.join(CFG.shareMailSep || ",");
+      const subj = (CFG.shareMailSubject || "【ブリーフィング】{date} {site}").replace("{date}", dateTxt).replace("{site}", siteName);
+      const bodyTxt = "隊員各位\n\n出動ブリーフィング資料を送付します。\n" +
+        "添付ファイル「" + fname + "」をダブルクリックすると、ブラウザ（Edge／Chrome）で開きます。\n\n" +
+        "ルート：" + routeTxt + "\n全行程：" + $("totalVal").textContent.replace(/\s+/g, " ").trim() + "\n" +
+        "救助活動時間：" + rescueOf(P) + "分" + (hosp ? "　病院での引継ぎ時間：" + tlHand + "分" : "") + "\n\n" +
+        "・タイムラインの出発時刻・救助活動時間・引継ぎ時間は、各自の画面で変更できます。\n" +
+        "・ルート図の「Google Earth Pro用KMLをダウンロード」で Google Earth Pro に表示できます。\n";
+      const mail = "mailto:" + to.split(/([,;])/).map((x) => (x === "," || x === ";") ? x : encodeURIComponent(x).replace(/%40/g, "@")).join("") +
+        "?subject=" + encodeURIComponent(subj) + "&body=" + encodeURIComponent(bodyTxt);
+      window.__lastShare = { fname, mail, size: html.length, tiles: img.tiles };
+      setTimeout(() => { window.location.href = mail; }, 700);
+      toast("共有用ファイル「" + fname + "」を保存しました。開いたメールに添付して送信してください" +
+        (rcpt.length ? "（宛先 " + rcpt.length + " 名）" : "（配信先が未登録です。「✉ 配信先」で登録できます）") + (img.tiles ? "" : "（背景地図なし：オフライン）"));
+    } catch (e) {
+      console.error(e); toast("共有用ファイルを作成できませんでした：" + e.message, true);
+    } finally { btn.disabled = false; }
+  }
+  $("shareBtn").addEventListener("click", shareBuild);
 
   // テスト用に公開
   window.__briefing = { parseCoord, fmtDMS, distKm, bearing, parseMetar, parseTaf, elemsLine, buildIpadPayload: () => buildIpadPayload(state), QR };

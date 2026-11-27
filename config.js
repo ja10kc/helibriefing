@@ -77,7 +77,24 @@ window.APP_CONFIG = {
    *  iPadのカメラで読み取るとアプリが開いてルートが渡されます。
    *  空欄のままだと、QRにはデータのみ（hb1:…）が入ります。
    */
-  ipadAppUrl: "",
+  ipadAppUrl: "https://ja10kc.github.io/rescue-nav/",   // ナビアプリ（救助現場までのルートを渡す）
+  briefAppUrl: "https://ja10kc.github.io/helibriefing/", // iPadのブリーフィングアプリ（すべての情報を渡す）
+
+  /* ---------- 隊員への共有（📧 隊員へ共有） ----------
+   *  ボタンを押すと共有用ファイル（HTML 1つ）を保存し、宛先・件名・本文入りのメール作成画面を開きます。
+   *  保存したファイルはメールに添付してください（ブラウザからは自動で添付できません）。
+   *  配信先は画面の「✉ 配信先」で追加・削除・編集できます（このPCのブラウザ内に保存）。
+   *  shareMailTo：最初に読み込む配信先（画面で一度も保存していないときだけ使用）。
+   *    "アドレス" または { name: "名前", addr: "アドレス" } の形で並べます。
+   *    画面の「📋 config.js用にコピー」でコピーした内容をここに貼ると、予備（初期値）になります。
+   *  shareMailSep：宛先の区切り。Outlook でうまく入らない場合は ";" にしてください。
+   */
+  shareMailTo: [
+    // "taiin01@example.lg.jp",
+    // "taiin02@example.lg.jp",
+  ],
+  shareMailSep: ",",
+  shareMailSubject: "【ブリーフィング】{date} {site}",
 
   /* ---------- 標高API（国土地理院・キー不要） ---------- */
   elevationApi: "https://cyberjapandata2.gsi.go.jp/general/dem/scripts/getelevation.php",

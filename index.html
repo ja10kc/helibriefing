@@ -129,6 +129,8 @@
       <button type="button" class="btn ghost" id="kmlSimpleBtn" title="地点と地表ルートのみの軽量版">KML 簡易版</button>
       <button type="button" class="btn ipad" id="ipadQrBtn" title="救助現場までのルート（経由地・順番）をiPadアプリへ渡すQRコード">📱 iPad連携QR</button>
       <a class="btn ghost" id="geWebBtn" target="_blank" rel="noopener">🌐 ブラウザ版 Google Earth で現場を開く</a>
+      <button type="button" class="btn ghost pc-only" id="mailToBtn" title="共有メールの配信先（隊員のメールアドレス）を追加・削除・編集">✉ 配信先</button>
+      <button type="button" class="btn share pc-only" id="shareBtn" title="タイムライン・合計距離・救助活動時間・引継ぎ時間・ルート図を共有用ファイルにして、隊員へのメールを作成">📧 隊員へ共有</button>
       <button type="button" class="btn ghost" id="printBtn">🖨 印刷</button>
       <button type="button" class="btn ghost" id="resetBtn">↺ 新規入力</button>
     </div>
@@ -332,6 +334,35 @@
 </div>
 
 <!-- iPad連携QR -->
+<div id="mailTo" class="picker hidden" role="dialog" aria-modal="true">
+  <div class="qr-box mailto-box">
+    <div class="picker-head">
+      <span class="picker-title">✉ 共有メールの配信先</span>
+      <span class="picker-help">「📧 隊員へ共有」で開くメールの宛先です。このPCに保存されます</span>
+      <button type="button" class="btn ghost" id="mailToClose" title="閉じる（Esc）">✕</button>
+    </div>
+    <div class="mailto-tools">
+      <button type="button" class="btn" id="mtAdd">＋ 追加</button>
+      <button type="button" class="btn ghost" id="mtAll">全員に送る</button>
+      <button type="button" class="btn ghost" id="mtNone">全員外す</button>
+      <span class="mailto-count" id="mtCount"></span>
+    </div>
+    <div class="mailto-list-wrap">
+      <table class="mailto-list">
+        <thead><tr><th>送る</th><th>名前（任意）</th><th>メールアドレス</th><th></th></tr></thead>
+        <tbody id="mtList"></tbody>
+      </table>
+      <div class="mailto-empty hidden" id="mtEmpty">配信先がありません。「＋ 追加」で登録してください。</div>
+    </div>
+    <div class="mailto-foot">
+      <span class="mailto-msg" id="mtMsg"></span>
+      <button type="button" class="btn ghost" id="mtBackup" title="配信先を config.js の形式でコピー（予備の保存用）">📋 config.js用にコピー</button>
+      <button type="button" class="btn ghost" id="mtCancel">キャンセル</button>
+      <button type="button" class="btn primary" id="mtSave">✔ 保存</button>
+    </div>
+  </div>
+</div>
+
 <div id="appQr" class="picker hidden" role="dialog" aria-modal="true">
   <div class="qr-box app-qr-box">
     <div class="picker-head">
@@ -344,21 +375,30 @@
 </div>
 
 <div id="qrModal" class="picker hidden" role="dialog" aria-modal="true">
-  <div class="qr-box">
+  <div class="qr-box qr2-box">
     <div class="picker-head">
-      <span class="picker-title">📱 iPadアプリへルートを渡す（救助現場まで）</span>
-      <span class="picker-help">他のiPadはカメラでQRコードを読み取り／このiPadは下のボタンで開く</span>
+      <span class="picker-title">📱 iPad連携QR</span>
+      <span class="picker-help">iPadのカメラでQRコードを読み取ると、それぞれのアプリが開いて情報が入ります</span>
       <button type="button" class="btn ghost" id="qrClose" title="閉じる（Esc）">✕</button>
     </div>
-    <div class="qr-main">
-      <div class="qr-code" id="qrSvg"></div>
-      <div class="qr-side">
-        <div class="qr-warn hidden" id="qrUrlWarn">⚠ iPadアプリのURLが未設定です（config.js の ipadAppUrl）。<br>
-          QRにはデータのみ（hb1:…）が入っています。iPadアプリの「貼り付け読み込み」で使ってください。</div>
-        <table class="qr-list"><thead><tr><th>順</th><th>種別</th><th>名称</th><th>座標</th></tr></thead><tbody id="qrList"></tbody></table>
-        <div class="qr-info" id="qrInfo"></div>
-        <a class="btn ipad qr-open hidden" id="qrOpen" target="_blank" rel="noopener">📱 このiPadのアプリで開く（QR読み取り不要）</a>
-        <div class="qr-text-row"><input type="text" id="qrText" readonly><button type="button" class="btn mini" id="qrCopy">コピー</button></div>
+    <div class="qr2-main">
+      <div class="qr2-panel nav">
+        <div class="qr2-title">🧭 ナビアプリ（rescue-nav）へ</div>
+        <div class="qr2-sub">救助現場までのルート（出発地 → 経由地 → 救助現場）</div>
+        <div class="qr-code" id="qrNavSvg"></div>
+        <div class="qr-info" id="qrNavInfo"></div>
+        <a class="btn ipad qr-open hidden" id="qrNavOpen" target="_blank" rel="noopener">📱 このiPadで開く（QR読み取り不要）</a>
+        <div class="qr-text-row"><input type="text" id="qrNavText" readonly><button type="button" class="btn mini" data-copy="qrNavText">コピー</button></div>
+        <div class="qr2-list" id="qrNavList"></div>
+      </div>
+      <div class="qr2-panel brief">
+        <div class="qr2-title">📋 ブリーフィングアプリへ</div>
+        <div class="qr2-sub">すべての情報（出発地・帰投先・救助現場・搬送先・全区間の経由地・時間設定）</div>
+        <div class="qr-code" id="qrBriefSvg"></div>
+        <div class="qr-info" id="qrBriefInfo"></div>
+        <a class="btn ipad qr-open hidden" id="qrBriefOpen" target="_blank" rel="noopener">📱 このiPadで開く（QR読み取り不要）</a>
+        <div class="qr-text-row"><input type="text" id="qrBriefText" readonly><button type="button" class="btn mini" data-copy="qrBriefText">コピー</button></div>
+        <div class="qr2-list" id="qrBriefList"></div>
       </div>
     </div>
   </div>
@@ -399,6 +439,7 @@
 <div id="toast" class="toast"></div>
 
 <script src="config.js" charset="UTF-8"></script>
+<script src="share-css.js" charset="UTF-8"></script>
 <script src="app.js" charset="UTF-8"></script>
 </body>
 </html>

@@ -580,3 +580,54 @@ html.touch .rte-foot .btn{min-height:44px}
 
 /* iPad版（index.html の <html data-build="ipad">）ではPC用の表示をすべて隠す */
 html[data-build="ipad"] .pc-only{display:none!important}
+
+/* 📧 隊員へ共有 */
+.btn.share{background:#1b3527;border:2px solid #30d158;color:#c9f7d6;font-weight:800}
+.btn.share:hover{background:#22452f}
+/* 共有ファイル（隊員側で開く画面） */
+body.share-view main.share-main{padding:20px 28px 40px;max-width:1800px;margin:0 auto}
+.share-map-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.share-map-btns{display:flex;gap:8px;flex-wrap:wrap}
+.share-map-btns .btn{font-size:1rem;padding:8px 14px}
+.share-map{display:block;width:100%;height:auto;border-radius:8px;border:1px solid var(--line);margin-top:8px}
+.share-map-note{color:var(--muted);font-size:.8rem;margin-top:6px}
+.share-map-ng{padding:40px;text-align:center;color:var(--muted)}
+@media print{.share-map-btns{display:none}}
+
+/* 共有メールの配信先 */
+.mailto-box{max-width:980px;height:auto;max-height:94vh;display:flex;flex-direction:column}
+.mailto-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.mailto-count{margin-left:auto;color:var(--muted);font-weight:700}
+.mailto-list-wrap{overflow:auto;flex:1;min-height:120px;border:1px solid var(--line);border-radius:8px;background:#26313e}
+.mailto-list{width:100%;border-collapse:collapse}
+.mailto-list th{position:sticky;top:0;background:#1f2a37;text-align:left;font-size:.85rem;color:var(--muted);padding:6px 8px;border-bottom:1px solid var(--line)}
+.mailto-list td{padding:5px 8px;border-bottom:1px solid rgba(255,255,255,.08)}
+.mailto-list td:first-child{width:54px;text-align:center}
+.mailto-list td:nth-child(2){width:28%}
+.mailto-list td:last-child{width:56px;text-align:center}
+.mailto-list input[type=text],.mailto-list input[type=email]{width:100%;background:var(--field);color:var(--field-text);border:2px solid var(--field-line);border-radius:6px;padding:6px 8px;font-size:1rem}
+.mailto-list input.bad{border-color:#ff3b30;background:#ffe3e0}
+.mailto-list input[type=checkbox]{width:22px;height:22px}
+.mailto-list tr.off td{opacity:.55}
+.mailto-empty{padding:30px;text-align:center;color:var(--muted)}
+.mailto-foot{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.mailto-msg{flex:1;color:#ff8f87;font-weight:700}
+
+/* iPad連携QR（ナビアプリ／ブリーフィングアプリの2つ） */
+.qr2-box{max-width:1500px}
+.qr2-main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}
+.qr2-panel{background:#26313e;border:2px solid #56697d;border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.qr2-panel.nav{border-left:10px solid #ff3b30}
+.qr2-panel.brief{border-left:10px solid #30d158}
+.qr2-title{font-size:1.35rem;font-weight:900;color:#fff}
+.qr2-sub{color:var(--muted);font-size:.95rem}
+.qr2-panel .qr-code{background:#fff;border-radius:8px;padding:10px;align-self:center}
+.qr2-panel .qr-code svg{width:min(40vh,30vw);height:auto;display:block}
+.qr2-list{font-size:.95rem}
+.qr2-list table{width:100%;border-collapse:collapse}
+.qr2-list th{text-align:left;color:var(--muted);border-bottom:2px solid var(--line);padding:4px 6px;font-size:.85rem}
+.qr2-list td{padding:4px 6px;border-bottom:1px solid var(--line)}
+.qr2-list td.c{font-family:var(--mono);white-space:nowrap;font-size:.85rem}
+.qr2-list td.k{font-weight:800;white-space:nowrap}
+.qr2-list .k.B{color:var(--green)}.qr2-list .k.W{color:#fff}.qr2-list .k.S{color:var(--red)}.qr2-list .k.H{color:var(--yellow)}.qr2-list .k.R{color:var(--cyan)}
+@media (max-width:1100px){.qr2-main{grid-template-columns:minmax(0,1fr)}.qr2-panel .qr-code svg{width:min(70vw,55vh)}}
