@@ -19,6 +19,14 @@ PC（USBから index.html を開く）でも、iPad（GitHub Pages のURLをSafa
 3. 数分後に表示される `https://（ユーザー名）.github.io/（リポジトリ名）/` を iPad の Safari で開く
 4. 共有ボタン →「ホーム画面に追加」で、アイコンから全画面で起動できます
 
+## すでに公開済みのリポジトリを新しい版に更新する手順
+1. GitHub でリポジトリを開き「Add file」→「Upload files」
+2. HeliBriefing_iPad.zip を展開した中のファイル（index.html, style.css, app.js, config.js, icon.png など）をすべてドラッグ＆ドロップ（同名ファイルは上書きされます）
+   ※ config.js に独自の登録（病院座標・ドッキングポイント等）をしている場合は、config.js だけはアップロードせず、GitHub 上の config.js を残してください。
+     新しく増えた設定項目（takeoffMin / landingMin / handoverMin / fuelLitersPerMin）は未設定でも既定値（3分 / 3分 / 10分 / 6ℓ）で動きます
+3. 「Commit changes」→ 数分後に iPad の Safari で再読み込み（ホーム画面から起動している場合は一度閉じて開き直す）
+   ※ 古い表示のままのときは、Safari でページを開いて下に引っ張って再読み込み
+
 ## 設定の変更
 `config.js` を GitHub 上で編集（鉛筆アイコン）→ Commit changes。数分で反映されます（iPad側は再読み込み）。
 

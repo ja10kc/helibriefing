@@ -30,18 +30,44 @@
 <main>
   <!-- ================= 入力 ================= -->
   <section class="panel input-panel" id="inputPanel">
-    <div class="field">
+    <div class="field dep-field sec-box sec-dep">
+      <label for="depSelect"><span class="badge blue">出発</span> ⓪ 出発地・帰投先 <small>（通常は拠点のまま。別の場所から出発する場合だけ変更）</small></label>
+      <div class="row">
+        <select id="depSelect" title="出発地"></select>
+        <input id="depName" type="text" autocomplete="off" placeholder="出発地の名称（例：〇〇場外離着陸場）">
+      </div>
+      <div class="row dep-custom hidden" id="depCustom" style="margin-top:8px">
+        <input id="depInput" type="text" autocomplete="off" spellcheck="false" placeholder="出発地の座標（DD / DMS どちらでも）">
+        <button type="button" class="btn map-pick" id="depPick" title="地図をタップ（クリック）して出発地を指定">🗺 地図で指定</button>
+      </div>
+      <div class="parse-hint" id="depHint"></div>
+      <div class="ret-row hidden" id="retRow">
+        <span class="ret-l">帰投先：</span>
+        <label class="chk"><input type="radio" name="retMode" value="base" checked> <span id="retBaseName">拠点</span>に戻る</label>
+        <label class="chk"><input type="radio" name="retMode" value="dep"> 出発地に戻る</label>
+      </div>
+    </div>
+
+    <div class="field sec-box sec-site">
       <label for="siteInput"><span class="badge red">必須</span> ① 救助現場の座標</label>
       <div class="row">
+        <div class="dest-search">
+          <input id="siteSearch" type="text" autocomplete="off" spellcheck="false"
+                 placeholder="🔍 名称で検索（山名・地名・登山口・施設名・住所など）">
+          <div id="siteResults" class="dest-results hidden" role="listbox"></div>
+        </div>
+      </div>
+      <div class="row" style="margin-top:8px">
         <input id="siteInput" type="text" autocomplete="off" spellcheck="false"
                placeholder="例）33.583333, 130.916667　／　33°35'00&quot;N 130°55'00&quot;E　／　33-35-00, 130-55-00">
         <button type="button" class="btn map-pick" id="sitePick" title="地図をクリックして救助現場を指定">🗺 地図で指定</button>
       </div>
+      <div class="dest-name" id="siteName"></div>
       <div class="parse-hint" id="siteHint"></div>
     </div>
 
-    <div class="field">
-      <label for="hospInput"><span class="badge gray">任意</span> ② 搬送先（病院・ドッキングポイント）の座標 <small>（空欄＝搬送先未定・現場直行モード）</small></label>
+    <div class="field sec-box sec-hosp">
+      <label for="hospInput"><span class="badge yellow">任意</span> ② 搬送先（病院・ドッキングポイント）の座標 <small>（空欄＝搬送先未定・現場直行モード）</small></label>
       <div class="row">
         <div class="dest-search">
           <input id="destSearch" type="text" autocomplete="off" spellcheck="false"
@@ -62,11 +88,11 @@
       <div class="parse-hint" id="hospHint"></div>
     </div>
 
-    <div class="field wp-field">
+    <div class="field wp-field sec-box sec-wp">
       <label><span class="badge gray">任意</span> ③ 経由地 <small>（区間ごとに追加。空欄の行は無視されます）</small></label>
       <div class="wp-groups">
         <div class="wp-group l1" data-sec="1">
-          <div class="wp-head"><span class="wp-title">区間① 往路：空港 → 現場</span>
+          <div class="wp-head"><span class="wp-title">区間① 往路：出発地 → 現場</span>
             <button type="button" class="btn mini wp-add" data-sec="1">＋ 経由地を追加</button></div>
           <div class="wp-list" id="wpList1"></div>
         </div>
@@ -76,7 +102,7 @@
           <div class="wp-list" id="wpList2"></div>
         </div>
         <div class="wp-group l3" data-sec="3">
-          <div class="wp-head"><span class="wp-title">区間③ 帰投：搬送先 → 空港</span>
+          <div class="wp-head"><span class="wp-title">区間③ 帰投：搬送先 → 帰投先</span>
             <button type="button" class="btn mini wp-add" data-sec="3">＋ 経由地を追加</button></div>
           <div class="wp-list" id="wpList3"></div>
         </div>
@@ -84,9 +110,9 @@
     </div>
 
     <div class="actions">
-      <button type="button" class="btn primary big" id="runBtn">▶ 実行（Enter）</button>
+      <button type="button" class="btn primary big" id="runBtn">▶ 実行<span class="pc-only">（Enter）</span></button>
       <span class="mode-tag" id="modeTag">モード：―</span>
-      <label class="chk"><input type="checkbox" id="autoKml"> 実行時にKMLを自動ダウンロード</label>
+      <label class="chk pc-only"><input type="checkbox" id="autoKml"> 実行時にKMLを自動ダウンロード</label>
     </div>
   </section>
 
@@ -95,6 +121,7 @@
 
     <div class="toolbar">
       <button type="button" class="btn kml" id="kmlBtn">🌏 Google Earth Pro 用 KML をダウンロード</button>
+      <button type="button" class="btn ghost pc-only" id="kmlHelpBtn" title="ダウンロード後に Google Earth Pro を自動で開く設定">❓ 自動で開く設定</button>
       <button type="button" class="btn ghost" id="kmlSimpleBtn" title="地点と地表ルートのみの軽量版">KML 簡易版</button>
       <button type="button" class="btn ipad" id="ipadQrBtn" title="救助現場までのルート（経由地・順番）をiPadアプリへ渡すQRコード">📱 iPad連携QR</button>
       <a class="btn ghost" id="geWebBtn" target="_blank" rel="noopener">🌐 ブラウザ版 Google Earth で現場を開く</a>
@@ -104,7 +131,7 @@
 
     <!-- 救助現場 -->
     <div class="card site">
-      <div class="card-head"><span class="pin red"></span>救助現場</div>
+      <div class="card-head"><span class="pin red"></span>救助現場 <span id="sitePlace" class="hosp-name"></span></div>
       <div class="dms" id="siteDms">―</div>
       <div class="dd-row">
         <span class="dd" id="siteDd">―</span>
@@ -115,6 +142,7 @@
         <div class="elev-label">標高</div>
         <div class="elev-val" id="siteElev">取得中…</div>
       </div>
+      <div class="wind-box" id="siteWind"></div>
     </div>
 
     <!-- 搬送先 -->
@@ -131,6 +159,7 @@
           <div class="elev-label">標高</div>
           <div class="elev-val small" id="hospElev">取得中…</div>
         </div>
+        <div class="wind-box" id="hospWind"></div>
       </div>
       <div id="hospUndecided" class="undecided">搬送先：未定</div>
     </div>
@@ -152,6 +181,40 @@
     <div class="card navlog">
       <div class="card-head">ナビゲーションログ（経由地を含む全レグ）</div>
       <div class="navlog-wrap"><table id="navlog"></table></div>
+    </div>
+
+    <!-- 全行程の時間配分（タイムライン） -->
+    <div class="card tl" id="tlCard">
+      <div class="card-head">全行程の時間配分（タイムライン）</div>
+      <div class="tl-ctrl">
+        <div class="tl-c">
+          <div class="tl-cl">出発時刻</div>
+          <div class="tl-cv"><input type="time" id="tlDep" step="60"><button type="button" class="btn mini" id="tlNow">今</button></div>
+        </div>
+        <div class="tl-c tl-c-site">
+          <div class="tl-cl">救助活動時間 <span class="tl-sub" id="tlRescueSub"></span></div>
+          <div class="tl-cv">
+            <button type="button" class="btn act-btn tl-btn" data-tl="rescue" data-d="-5">−5分</button>
+            <button type="button" class="btn act-btn tl-btn" data-tl="rescue" data-d="-1">−1分</button>
+            <span class="tl-v" id="tlRescue">0分</span>
+            <button type="button" class="btn act-btn tl-btn" data-tl="rescue" data-d="1">＋1分</button>
+            <button type="button" class="btn act-btn tl-btn" data-tl="rescue" data-d="5">＋5分</button>
+          </div>
+        </div>
+        <div class="tl-c tl-c-hosp" id="tlHandCtrl">
+          <div class="tl-cl">病院での引継ぎ時間</div>
+          <div class="tl-cv">
+            <button type="button" class="btn act-btn tl-btn" data-tl="hand" data-d="-5">−5分</button>
+            <button type="button" class="btn act-btn tl-btn" data-tl="hand" data-d="-1">−1分</button>
+            <span class="tl-v" id="tlHand">0分</span>
+            <button type="button" class="btn act-btn tl-btn" data-tl="hand" data-d="1">＋1分</button>
+            <button type="button" class="btn act-btn tl-btn" data-tl="hand" data-d="5">＋5分</button>
+          </div>
+        </div>
+      </div>
+      <div class="tl-bar-wrap"><div class="tl-bar" id="tlBar"></div><div class="tl-axis" id="tlAxis"></div></div>
+      <div class="tl-sum" id="tlSum"></div>
+      <div class="tl-note" id="tlNote"></div>
     </div>
 
     <!-- 合計 + 概略図 -->
@@ -239,6 +302,38 @@
         <a class="btn ipad qr-open hidden" id="qrOpen" target="_blank" rel="noopener">📱 このiPadのアプリで開く（QR読み取り不要）</a>
         <div class="qr-text-row"><input type="text" id="qrText" readonly><button type="button" class="btn mini" id="qrCopy">コピー</button></div>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- KML 自動で開く設定の説明（PC） -->
+<div id="kmlHelp" class="picker hidden" role="dialog" aria-modal="true">
+  <div class="qr-box help-box">
+    <div class="picker-head">
+      <span class="picker-title">🌏 KMLを Google Earth Pro で自動的に開く設定（最初に1回だけ）</span>
+      <button type="button" class="btn ghost" id="kmlHelpClose" title="閉じる">✕</button>
+    </div>
+    <div class="help-body">
+      <p>ブラウザの安全上の仕組みにより、Webページから直接 Google Earth Pro を起動することはできません。
+        そのかわり、ブラウザに「KMLファイルはダウンロードしたら自動で開く」と一度設定しておくと、
+        以後は <b>「KML をダウンロード」ボタンを押すだけで Google Earth Pro が自動で開きます</b>。</p>
+      <h3>Google Chrome の場合</h3>
+      <ol>
+        <li>「🌏 Google Earth Pro 用 KML をダウンロード」を押す</li>
+        <li>画面右上に出るダウンロード表示（↓アイコン）で、ダウンロードした <code>briefing_….kml</code> を <b>右クリック</b></li>
+        <li>「<b>この種類のファイルを常に開く</b>」を選ぶ（チェックが付く）</li>
+      </ol>
+      <h3>Microsoft Edge の場合</h3>
+      <ol>
+        <li>「🌏 Google Earth Pro 用 KML をダウンロード」を押す</li>
+        <li>画面右上のダウンロード一覧で、<code>briefing_….kml</code> を <b>右クリック</b></li>
+        <li>「<b>この種類のファイルを常に開く</b>」を選ぶ</li>
+      </ol>
+      <h3>うまく開かないとき</h3>
+      <ul>
+        <li>KMLが Google Earth Pro 以外のアプリで開く場合：エクスプローラーで KML ファイルを右クリック →「プログラムから開く」→「別のプログラムを選択」→ Google Earth Pro を選び、「常にこのアプリを使って .kml ファイルを開く」にチェック</li>
+        <li>設定を元に戻す：Chrome は 設定 →「ダウンロード」→「ダウンロード後に自動的に開く」の「クリア」。Edge は 設定 →「ダウンロード」から解除</li>
+      </ul>
     </div>
   </div>
 </div>

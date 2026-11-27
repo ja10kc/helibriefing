@@ -15,12 +15,31 @@
 
   const CFG = Object.assign({
     base: { name: "北九州空港", lat: 33.845833, lon: 131.034722 },
-    cruiseSpeedKt: 120, magneticVariation: -7.6, routeAGL_m: 300, siteRingsM: [50, 100],
+    cruiseSpeedKt: 110, takeoffMin: 3, landingMin: 3, magneticVariation: -7.6, routeAGL_m: 300, siteRingsM: [50, 100],
     elevationApi: "https://cyberjapandata2.gsi.go.jp/general/dem/scripts/getelevation.php",
     elevationTimeoutMs: 6000, autoDownloadKml: false, hospitals: [], dockingPoints: [], waypoints: [], searchRadiusKm: 200
   }, window.APP_CONFIG || {});
 
   const $ = (id) => document.getElementById(id);
+  // 離着陸に伴う加算時間（分／区間）
+  const TO_MIN = () => Math.max(0, +CFG.takeoffMin || 0), LD_MIN = () => Math.max(0, +CFG.landingMin || 0);
+  /* 区間ごとの離着陸（救助現場はホイスト救助のため着陸・離陸なし）
+   *   l1 往路   出発地 離陸 → 救助現場（ホバリング）        ：離陸のみ
+   *   l2 搬送   救助現場 → 病院 着陸                        ：着陸のみ
+   *   l3 帰投   病院 離陸 → 帰投先 着陸                     ：離陸＋着陸
+   *   現場直行モードの帰投（救助現場 → 帰投先 着陸）        ：着陸のみ */
+  function tol(kind) {
+    const to = (kind === "l1" || kind === "l3") ? TO_MIN() : 0;
+    const ld = (kind === "l2" || kind === "l3" || kind === "siteRet") ? LD_MIN() : 0;
+    const parts = [];
+    if (to) parts.push("離陸" + to + "分");
+    if (ld) parts.push("着陸" + ld + "分");
+    return { to, ld, min: to + ld, text: parts.join("＋") };
+  }
+  /* 区間ごとの所要時間の補正（△▽ボタン、1分単位。次の「実行」でも保持） */
+  const legAdj = { l1: 0, l2: 0, l3: 0 };
+  const adjTxt = (a) => (a > 0 ? "＋" : "−") + Math.abs(a) + "分";
+  const TOL_NOTE = "離着陸は 出発地で離陸 → 救助現場はホイスト救助（着陸なし）→ 病院で着陸・離陸 → 帰投先で着陸 として加算";
   const R_KM = 6371.0088;
   const KM_PER_NM = 1.852;
   const FT_PER_M = 3.28084;
@@ -167,6 +186,49 @@
   $("baseName").textContent = baseP.name;
   $("baseCoord").textContent = fmtDMS(baseP.lat, baseP.lon);
   document.title = "山岳救助 出動前ブリーフィング（" + baseP.name + "）";
+
+  /* ---------- 出発地（通常は拠点。別の場所から出発する場合に変更） ---------- */
+  const DEP_PRESETS = CFG.departurePoints || [];
+  (function initDep() {
+    const sel = $("depSelect");
+    const add = (v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.appendChild(o); };
+    add("base", baseP.name + "（拠点）");
+    DEP_PRESETS.forEach((d, i) => add("p" + i, d.name));
+    add("custom", "その他（座標・地図で指定）");
+    $("retBaseName").textContent = baseP.name;
+  })();
+  // 現在の出発地 {p:{name,lat,lon}, isBase} / {error} / 入力途中は {empty}
+  function getDep() {
+    const v = $("depSelect").value;
+    if (v === "base") return { p: { name: baseP.name, lat: baseP.lat, lon: baseP.lon }, isBase: true };
+    if (v[0] === "p") { const d = DEP_PRESETS[+v.slice(1)]; return { p: { name: d.name, lat: d.lat, lon: d.lon }, isBase: false }; }
+    const r = parseCoord($("depInput").value);
+    if (r.empty) return { empty: true };
+    if (r.error) return { error: r.error };
+    return { p: { name: $("depName").value.trim() || "出発地（座標指定）", lat: r.lat, lon: r.lon }, isBase: false };
+  }
+  function getRetMode() { const r = document.querySelector('input[name="retMode"]:checked'); return r ? r.value : "base"; }
+  function updateDep() {
+    const v = $("depSelect").value, custom = v === "custom";
+    $("depCustom").classList.toggle("hidden", !custom);
+    $("depName").classList.toggle("hidden", !custom);
+    $("retRow").classList.toggle("hidden", v === "base");
+    const hintEl = $("depHint");
+    if (custom) {
+      const r = parseCoord($("depInput").value);
+      hint(hintEl, r);
+      if (r.empty) { hintEl.textContent = "出発地の座標を入力するか、地図で指定してください"; hintEl.className = "parse-hint ng"; }
+    } else {
+      const d = getDep();
+      hintEl.className = "parse-hint ok";
+      hintEl.textContent = "出発：" + d.p.name + "　" + fmtDMS(d.p.lat, d.p.lon);
+    }
+    if (typeof updateHints === "function") updateHints();
+  }
+  $("depSelect").addEventListener("change", () => { updateDep(); if ($("depSelect").value === "custom") focusPC($("depInput")); });
+  $("depInput").addEventListener("input", updateDep);
+  $("depName").addEventListener("input", updateDep);
+  document.querySelectorAll('input[name="retMode"]').forEach((r) => r.addEventListener("change", updateDep));
   $("autoKml").checked = !!CFG.autoDownloadKml;
 
   /* ---------- 搬送先（病院・ドッキングポイント） ---------- */
@@ -218,36 +280,6 @@
   /* ---------- 名称検索 ---------- */
   const normJ = (t) => (t || "").normalize("NFKC").toLowerCase().replace(/[\s・()（）]/g, "")
     .replace(/[ぁ-ゖ]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60));   // ひらがな→カタカナ
-  let destItems = [], destActive = -1, destTimer = null, destSeq = 0;
-
-  function closeDestResults() { $("destResults").classList.add("hidden"); destActive = -1; }
-  function renderDestResults(localHits, geo, geoState) {
-    const box = $("destResults");
-    destItems = localHits.concat(geo || []);
-    let h = "";
-    destItems.forEach((it, i) => {
-      const km = distKm(baseP, it);
-      const tag = it.src === "geo" ? '<span class="dest-tag geo">地名検索</span>' :
-        it.type === "dp" ? '<span class="dest-tag dp">DP</span>' :
-        '<span class="dest-tag ' + (it.group === "市外" ? "h-out" : "h-in") + '">病院' + (it.group ? "・" + esc(it.group) : "") + "</span>";
-      h += '<div class="dest-item' + (i === destActive ? " active" : "") + '" data-i="' + i + '">' + tag +
-        '<span class="dest-nm">' + (it.verified === false && it.src !== "geo" ? "⚠ " : "") + esc(it.name) + "</span>" +
-        '<span class="dest-km">空港から ' + fmtNum(km / KM_PER_NM, 1) + " NM（" + fmtNum(km, 1) + " km）</span></div>";
-    });
-    if (geoState === "loading") h += '<div class="dest-msg">地名・施設名を検索中（国土地理院）…</div>';
-    else if (geoState === "ng") h += '<div class="dest-msg">地名検索は利用できません（オフライン等）。登録済みの搬送先のみ表示</div>';
-    if (!destItems.length && geoState !== "loading") h += '<div class="dest-msg">該当なし。地図で指定するか座標を直接入力してください</div>';
-    box.innerHTML = h;
-    box.classList.remove("hidden");
-  }
-  function pickDestItem(i) {
-    const it = destItems[i];
-    if (!it) return;
-    setDest({ name: it.name, lat: it.lat, lon: it.lon, note: it.note || "", verified: it.src === "geo" ? true : !!it.verified,
-              type: it.type || "geo", presetIdx: it.presetIdx, fromGeo: it.src === "geo" });
-    $("destSearch").value = it.name;
-    closeDestResults();
-  }
   async function geoSearch(q) {
     const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 6000);
     try {
@@ -262,45 +294,107 @@
         .slice(0, 10);
     } finally { clearTimeout(timer); }
   }
-  function runDestSearch() {
-    const q = $("destSearch").value.trim();
-    if (!q) { closeDestResults(); return; }
-    const nq = normJ(q);
-    const local = DEST.map((d, i) => Object.assign({ src: "preset", presetIdx: i }, d)).filter((d) => normJ(d.name + " " + (d.kana || "")).includes(nq));
-    destActive = local.length ? 0 : -1;
-    const my = ++destSeq;
-    if (q.length < 2 || !navigator.onLine) { renderDestResults(local, [], navigator.onLine ? null : "ng"); return; }
-    renderDestResults(local, [], "loading");
-    geoSearch(q).then((geo) => {
-      if (my !== destSeq) return;
-      const geoF = geo.filter((g) => !local.some((l) => distKm(l, g) < 0.3 && normJ(l.name) === normJ(g.name)));
-      if (destActive < 0 && geoF.length) destActive = 0;
-      renderDestResults(local, geoF, null);
-    }).catch(() => { if (my === destSeq) renderDestResults(local, [], "ng"); });
+
+  /* 名称検索の共通部品（救助現場・搬送先で使用）
+   *  opt.input / opt.box：検索欄と候補一覧の要素
+   *  opt.local(nq)：登録済み候補（{name,lat,lon,tag(HTML),...}）を返す
+   *  opt.onPick(item)：候補を選んだときの処理
+   *  opt.localLabel：オフライン時の案内に使う「登録済み〜」の名称 */
+  function makePlaceSearch(opt) {
+    const inp = opt.input, box = opt.box;
+    let items = [], active = -1, timer = null, seq = 0;
+    const close = () => { box.classList.add("hidden"); active = -1; };
+    function render(local, geo, geoState) {
+      items = local.concat(geo || []);
+      let h = "";
+      items.forEach((it, i) => {
+        const km = distKm(baseP, it);
+        const tag = it.src === "geo" ? '<span class="dest-tag geo">地名検索</span>' : (it.tag || "");
+        h += '<div class="dest-item' + (i === active ? " active" : "") + '" data-i="' + i + '">' + tag +
+          '<span class="dest-nm">' + (it.verified === false && it.src !== "geo" ? "⚠ " : "") + esc(it.name) + "</span>" +
+          '<span class="dest-km">空港から ' + fmtNum(km / KM_PER_NM, 1) + " NM（" + fmtNum(km, 1) + " km）</span></div>";
+      });
+      if (geoState === "loading") h += '<div class="dest-msg">地名・施設名を検索中（国土地理院）…</div>';
+      else if (geoState === "ng") h += '<div class="dest-msg">地名検索は利用できません（オフライン等）。' + esc(opt.localLabel) + "のみ表示</div>";
+      if (!items.length && geoState !== "loading") h += '<div class="dest-msg">該当なし。地図で指定するか座標を直接入力してください</div>';
+      box.innerHTML = h;
+      box.classList.remove("hidden");
+    }
+    function pick(i) {
+      const it = items[i];
+      if (!it) return;
+      opt.onPick(it);
+      inp.value = it.name;
+      close();
+      if (IS_TOUCH) blurAll();
+    }
+    function run() {
+      const q = inp.value.trim();
+      if (!q) { close(); return; }
+      const nq = normJ(q);
+      const local = opt.local(nq);
+      active = local.length ? 0 : -1;
+      const my = ++seq;
+      if (q.length < 2 || !navigator.onLine) { render(local, [], navigator.onLine ? null : "ng"); return; }
+      render(local, [], "loading");
+      geoSearch(q).then((geo) => {
+        if (my !== seq) return;
+        const geoF = geo.filter((g) => !local.some((l) => distKm(l, g) < 0.3 && normJ(l.name) === normJ(g.name)));
+        if (active < 0 && geoF.length) active = 0;
+        render(local, geoF, null);
+      }).catch(() => { if (my === seq) render(local, [], "ng"); });
+    }
+    function hilite() {
+      box.querySelectorAll(".dest-item").forEach((el) => el.classList.toggle("active", +el.dataset.i === active));
+      const a = box.querySelector(".dest-item.active");
+      if (a) a.scrollIntoView({ block: "nearest" });
+    }
+    inp.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(run, 350); });
+    inp.addEventListener("focus", () => { if (inp.value.trim()) run(); });
+    inp.addEventListener("keydown", (e) => {
+      const open = !box.classList.contains("hidden");
+      if (e.key === "ArrowDown" && open) { e.preventDefault(); active = Math.min(items.length - 1, active + 1); hilite(); }
+      else if (e.key === "ArrowUp" && open) { e.preventDefault(); active = Math.max(0, active - 1); hilite(); }
+      else if (e.key === "Enter") {
+        e.preventDefault(); e.stopPropagation();          // 実行(Enter)と区別
+        clearTimeout(timer);
+        if (open && active >= 0) pick(active); else run();
+      } else if (e.key === "Escape") close();
+    });
+    box.addEventListener("pointerdown", (e) => { if (e.target.closest(".dest-item")) e.preventDefault(); });
+    box.addEventListener("click", (e) => { const it = e.target.closest(".dest-item"); if (it) pick(+it.dataset.i); });
+    document.addEventListener("click", (e) => { if (!inp.parentElement.contains(e.target)) close(); });   // 欄の外をタップで閉じる
+    return { close, run };
   }
-  $("destSearch").addEventListener("input", () => { clearTimeout(destTimer); destTimer = setTimeout(runDestSearch, 350); });
-  $("destSearch").addEventListener("focus", () => { if ($("destSearch").value.trim()) runDestSearch(); });
-  $("destSearch").addEventListener("keydown", (e) => {
-    const open = !$("destResults").classList.contains("hidden");
-    if (e.key === "ArrowDown" && open) { e.preventDefault(); destActive = Math.min(destItems.length - 1, destActive + 1); hiliteDest(); }
-    else if (e.key === "ArrowUp" && open) { e.preventDefault(); destActive = Math.max(0, destActive - 1); hiliteDest(); }
-    else if (e.key === "Enter") {
-      e.preventDefault(); e.stopPropagation();          // 実行(Enter)と区別
-      clearTimeout(destTimer);
-      if (open && destActive >= 0) pickDestItem(destActive); else runDestSearch();
-    } else if (e.key === "Escape") closeDestResults();
+
+  // 救助現場の名称検索（山名・地名・登山口・施設名・住所など。登録済みの経由地プリセットも対象）
+  let siteMeta = null;   // {name, src, coordText}：検索で選んだ地点名（座標を書き換えたら解除）
+  makePlaceSearch({
+    input: $("siteSearch"), box: $("siteResults"), localLabel: "登録地点",
+    local: (nq) => (CFG.waypoints || []).map((w) => Object.assign({ src: "preset", tag: '<span class="dest-tag dp">登録地点</span>' }, w))
+      .filter((w) => normJ(w.name + " " + (w.kana || "")).includes(nq)),
+    onPick: (it) => {
+      $("siteInput").value = coordText(it.lat, it.lon);
+      siteMeta = { name: it.name, src: it.src, coordText: $("siteInput").value };
+      updateHints();
+    }
   });
-  function hiliteDest() {
-    $("destResults").querySelectorAll(".dest-item").forEach((el) => el.classList.toggle("active", +el.dataset.i === destActive));
-    const a = $("destResults").querySelector(".dest-item.active");
-    if (a) a.scrollIntoView({ block: "nearest" });
-  }
-  $("destResults").addEventListener("pointerdown", (e) => { if (e.target.closest(".dest-item")) e.preventDefault(); });
-  $("destResults").addEventListener("click", (e) => {
-    const it = e.target.closest(".dest-item");
-    if (it) pickDestItem(+it.dataset.i);
+  $("siteInput").addEventListener("input", () => {
+    if (siteMeta && $("siteInput").value.trim() !== siteMeta.coordText) { siteMeta = null; $("siteSearch").value = ""; }
+    updateHints();
   });
-  document.addEventListener("click", (e) => { if (!e.target.closest(".dest-search")) closeDestResults(); });
+
+  // 搬送先の名称検索
+  const destSearchUI = makePlaceSearch({
+    input: $("destSearch"), box: $("destResults"), localLabel: "登録済みの搬送先",
+    local: (nq) => DEST.map((d, i) => Object.assign({ src: "preset", presetIdx: i,
+        tag: d.type === "dp" ? '<span class="dest-tag dp">DP</span>' :
+          '<span class="dest-tag ' + (d.group === "市外" ? "h-out" : "h-in") + '">病院' + (d.group ? "・" + esc(d.group) : "") + "</span>" }, d))
+      .filter((d) => normJ(d.name + " " + (d.kana || "")).includes(nq)),
+    onPick: (it) => setDest({ name: it.name, lat: it.lat, lon: it.lon, note: it.note || "", verified: it.src === "geo" ? true : !!it.verified,
+                              type: it.type || "geo", presetIdx: it.presetIdx, fromGeo: it.src === "geo" })
+  });
+  function closeDestResults() { destSearchUI.close(); }
 
   /* ---------- 経由地入力 ---------- */
   const SEC_NAMES = { 1: "往路", 2: "搬送", 3: "帰投" };
@@ -357,8 +451,10 @@
   function wpRouteContext(sec, row) {
     const v = (id) => { const r = parseCoord($(id).value); return r.lat !== undefined ? r : null; };
     const site = v("siteInput"), hosp = v("hospInput");
-    const start = sec === 1 ? Object.assign({ name: baseP.name }, baseP) : sec === 2 ? (site && Object.assign({ name: "救助現場" }, site)) : (hosp && Object.assign({ name: "搬送先" }, hosp));
-    const end = sec === 1 ? (site && Object.assign({ name: "救助現場" }, site)) : sec === 2 ? (hosp && Object.assign({ name: "搬送先" }, hosp)) : Object.assign({ name: baseP.name }, baseP);
+    const dsel = getDep(), depP = dsel.p || null;
+    const retP = (dsel.isBase || getRetMode() === "base") ? { name: baseP.name, lat: baseP.lat, lon: baseP.lon } : depP;
+    const start = sec === 1 ? depP : sec === 2 ? (site && Object.assign({ name: "救助現場" }, site)) : (hosp && Object.assign({ name: "搬送先" }, hosp));
+    const end = sec === 1 ? (site && Object.assign({ name: "救助現場" }, site)) : sec === 2 ? (hosp && Object.assign({ name: "搬送先" }, hosp)) : retP;
     const rows = [...$("wpList" + sec).querySelectorAll(".wp-row")];
     const idx = rows.indexOf(row);
     let anchor = null, anchorName = "";
@@ -411,19 +507,23 @@
   function updateHints() {
     const s = parseCoord($("siteInput").value), h = parseCoord($("hospInput").value);
     hint($("siteHint"), s);
+    $("siteName").textContent = (!s.empty && siteMeta) ? "検索した地点：" + siteMeta.name + "（目安の位置です。必要に応じて「🗺 地図で指定」で微調整）" : "";
     hint($("hospHint"), h);
     if (h.empty) { $("hospHint").textContent = "搬送先未定 → 現場直行モード"; }
     $("destName").textContent = h.empty ? "" : destMeta ? "搬送先：" + (destMeta.type === "geo" ? "" : typeLabel(destMeta) + "　") +
       destMeta.name + (destMeta.verified ? "" : "　⚠ 座標未確認（config.js）") : "搬送先：名称なし（座標入力）";
     const tag = $("modeTag");
     tag.className = "mode-tag " + (h.empty ? "a" : "b");
-    tag.textContent = h.empty ? "モード A：現場直行（空港→現場）" : "モード B：3地点周回（空港→現場→搬送先→空港）";
+    const dep = getDep(), depNm = dep.p ? (dep.isBase ? "空港" : "出発地") : "出発地";
+    const retNm = (dep.isBase || getRetMode() === "base") ? "空港" : "出発地";
+    tag.textContent = h.empty ? "モード A：現場直行（" + depNm + "→現場）" : "モード B：3地点周回（" + depNm + "→現場→搬送先→" + retNm + "）";
     document.querySelectorAll('.wp-group[data-sec="2"],.wp-group[data-sec="3"]').forEach((g) => {
       g.classList.toggle("disabled", h.empty);
       g.title = h.empty ? "搬送先を入力すると使えます" : "";
     });
   }
   updateHints();
+  updateDep();
 
   document.addEventListener("keydown", (e) => {
     if (!$("picker").classList.contains("hidden")) return;
@@ -433,9 +533,16 @@
   $("kmlBtn").addEventListener("click", () => state && downloadKml(false));
   $("kmlSimpleBtn").addEventListener("click", () => state && downloadKml(true));
   $("printBtn").addEventListener("click", () => window.print());
+  const kmlHelpOpen = () => { blurAll(); $("kmlHelp").classList.remove("hidden"); };
+  const kmlHelpClose = () => $("kmlHelp").classList.add("hidden");
+  $("kmlHelpBtn").addEventListener("click", kmlHelpOpen);
+  $("kmlHelpClose").addEventListener("click", kmlHelpClose);
+  $("kmlHelp").addEventListener("click", (e) => { if (e.target.id === "kmlHelp") kmlHelpClose(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") kmlHelpClose(); });
   $("resetBtn").addEventListener("click", () => {
     $("results").classList.add("hidden");
-    $("siteInput").value = ""; clearDest();
+    $("siteInput").value = ""; $("siteSearch").value = ""; siteMeta = null; clearDest();
+    $("depSelect").value = "base"; $("depInput").value = ""; $("depName").value = ""; updateDep();
     for (let i = 1; i <= 3; i++) $("wpList" + i).innerHTML = "";
     updateHints(); window.scrollTo(0, 0); focusPC($("siteInput"));
   });
@@ -461,8 +568,15 @@
     if (!h.empty && h.error) { toast("搬送先：" + h.error, true); $("hospInput").focus(); return; }
 
     if (IS_TOUCH) blurAll();   // 実行したらキーボードを閉じる
+    // 出発地・帰投先
+    const dsel = getDep();
+    if (dsel.empty) { toast("出発地の座標を入力するか、地図で指定してください", true); focusPC($("depInput")); return; }
+    if (dsel.error) { toast("出発地：" + dsel.error, true); focusPC($("depInput")); return; }
+    const dep = Object.assign({ isDep: true }, dsel.p);
+    const ret = (dsel.isBase || getRetMode() === "base") ? (dsel.isBase ? dep : Object.assign({ isRet: true }, { name: baseP.name, lat: baseP.lat, lon: baseP.lon })) : dep;
     const mySeq = ++runSeq;
-    const site = { lat: s.lat, lon: s.lon, name: "救助現場" };
+    const sm = siteMeta && $("siteInput").value.trim() === siteMeta.coordText ? siteMeta : null;
+    const site = { lat: s.lat, lon: s.lon, name: "救助現場", place: sm ? sm.name : "" };
     let hosp = null;
     if (!h.empty) {
       const m = destMeta && $("hospInput").value.trim() === destMeta.coordText ? destMeta : null;
@@ -480,10 +594,10 @@
     let wpNo = 0;
     [1, 2, 3].forEach((sec) => (wps[sec] || []).forEach((w) => { wpNo++; w.code = "WP" + wpNo; if (!w.name) w.name = w.code; }));
 
-    const legs = [{ no: 1, cls: "l1", title: "区間① 往路", from: baseP, to: site, wps: wps[1] }];
+    const legs = [{ no: 1, cls: "l1", title: "区間① 往路", from: dep, to: site, wps: wps[1] }];
     if (hosp) {
       legs.push({ no: 2, cls: "l2", title: "区間② 搬送", from: site, to: hosp, wps: wps[2] });
-      legs.push({ no: 3, cls: "l3", title: "区間③ 帰投", from: hosp, to: baseP, wps: wps[3] });
+      legs.push({ no: 3, cls: "l3", title: "区間③ 帰投", from: hosp, to: ret, wps: wps[3] });
     }
     legs.forEach((l) => {
       l.pts = [l.from].concat(l.wps || [], [l.to]);
@@ -499,19 +613,22 @@
     });
     const allWps = [].concat(...legs.map((l) => l.wps || []));
 
-    state = { site, hosp, base: baseP, legs, wps: allWps, elev: { site: null, hosp: null, base: null }, time: new Date() };
+    state = { site, hosp, base: baseP, dep, ret, depIsBase: !!dsel.isBase, legs, wps: allWps, elev: { site: null, hosp: null, base: null }, time: new Date() };
     render();
 
     // 標高（並列取得）
-    const [eS, eH, eB, ...eW] = await Promise.all([
-      getElevation(site), hosp ? getElevation(hosp) : Promise.resolve(null), getElevation(baseP)
+    const [eS, eH, eB, eR, ...eW] = await Promise.all([
+      getElevation(site), hosp ? getElevation(hosp) : Promise.resolve(null), getElevation(dep),
+      ret !== dep ? getElevation(ret) : Promise.resolve(null)
     ].concat(allWps.map(getElevation)));
     if (mySeq !== runSeq) return; // 途中で再実行された
     state.elev = { site: eS, hosp: eH, base: eB };
+    dep._elev = eB; if (ret !== dep) ret._elev = eR;
     allWps.forEach((w, i) => { w.elev = eW[i]; });
     render();
     state.asPromise = asForRoute(state);
     loadWx(state);
+    loadSiteWind(state);
 
     if ($("autoKml").checked) downloadKml();
   }
@@ -524,6 +641,8 @@
     $("results").classList.remove("hidden");
 
     $("siteDms").textContent = fmtDMS(st.site.lat, st.site.lon);
+    $("sitePlace").textContent = st.site.place ? "（" + st.site.place + " 付近）" : "";
+    renderSiteWind(st);
     $("siteDd").textContent = fmtDD(st.site.lat, st.site.lon);
     const se = $("siteElev");
     se.innerHTML = elevHTML(st.elev.site);
@@ -545,39 +664,7 @@
       $("hospName").textContent = "";
     }
 
-    // 区間カード
-    const wrap = $("legs");
-    wrap.innerHTML = "";
-    st.legs.forEach((l) => {
-      const mag = (l.brg - CFG.magneticVariation + 360) % 360;
-      const ete = l.nm / CFG.cruiseSpeedKt * 60;
-      const div = document.createElement("div");
-      div.className = "card leg " + l.cls;
-      const hasWp = l.wps && l.wps.length;
-      div.innerHTML =
-        '<div class="leg-title">' + l.title + (hasWp ? '　<span class="warn" style="color:var(--cyan)">経由地 ' + l.wps.length + " 点</span>" : "") + "</div>" +
-        '<div class="leg-route">' + l.pts.map((p) => esc(p.name)).join(" → ") + "</div>" +
-        '<div class="leg-grid">' +
-          '<div class="kv"><div class="k">' + (hasWp ? "経由地経由の距離" : "直線距離") + '</div><div class="v">' + fmtNum(l.nm, 1) + "<small>NM</small></div>" +
-            '<div class="v2">' + fmtNum(l.km, 1) + " km" + (hasWp ? "（直行 " + fmtNum(l.direct / KM_PER_NM, 1) + " NM）" : "") + "</div></div>" +
-          '<div class="kv brg"><div class="k">' + (hasWp ? "第1レグ 真方位" : "真方位 (TRUE)") + '</div><div class="v">' + fmtBrg(l.brg) + "</div>" +
-            '<div class="v2">磁方位 参考 ' + fmtBrg(mag) + " M</div></div>" +
-          '<div class="kv"><div class="k">所要時間 目安（' + CFG.cruiseSpeedKt + 'kt・無風）</div><div class="v">' + Math.ceil(ete) + "<small>分</small></div></div>" +
-          '<div class="kv"><div class="k">到着地 標高</div><div class="v">' + elevHtmlSmall(elevOf(l.to)) + "</div></div>" +
-        "</div>";
-      wrap.appendChild(div);
-    });
-
-    // 合計
-    const tot = st.legs.reduce((a, l) => a + l.km, 0);
-    const totNm = tot / KM_PER_NM;
-    renderNavlog();
-    $("totalVal").innerHTML = fmtNum(totNm, 1) + ' <small style="font-size:.45em">NM</small>';
-    $("totalSub").innerHTML = fmtNum(tot, 1) + " km　／　所要 目安 " + Math.ceil(totNm / CFG.cruiseSpeedKt * 60) + " 分（" +
-      CFG.cruiseSpeedKt + "kt・無風・現場/搬送先の滞在時間を除く）<br>" +
-      (st.hosp ? "空港 → 現場 → 搬送先 → 空港（3区間）" : "空港 → 現場（片道）※帰投分は含みません") +
-      (st.wps.length ? "<br>経由地 " + st.wps.length + " 点を含む（全レグ " + st.legs.reduce((a, l) => a + l.segs.length, 0) + "）" : "");
-    renderActivity(st);
+    renderTimes(st);
 
     drawSchematic();
 
@@ -593,56 +680,124 @@
       "。実際の飛行経路・高度は地形・気象・空域を考慮して機長が判断すること。";
   }
 
-  /* 活動時間（飛行以外に使える時間）
-   *  ＝ 搭載燃料での飛行可能時間 − 予備時間 − 全行程の飛行時間
-   *  現場直行モードでも燃料計算には帰投が必要なため、現場→空港の直行を加えて計算 */
-  let actAdj = 0;   // パイロット判断による補正（分）。当日の気流等。次の実行でも保持
-  function renderActivity(st) {
-    const spd = CFG.cruiseSpeedKt, endu = +CFG.enduranceMin || 75, rsv = +CFG.fuelReserveMin || 0;
-    const legMin = (nm) => nm / spd * 60;
-    const rows = st.legs.map((l) => [l.title.replace(/^区間[①②③]\s*/, "") + "（" + esc(l.from.name) + "→" + esc(l.to.name) + "）", legMin(l.nm)]);
-    let retNote = "";
-    if (!st.hosp) {
-      const retNm = distKm(st.site, st.base) / KM_PER_NM;
-      rows.push(["帰投（救助現場→" + esc(st.base.name) + " 直行で概算）", legMin(retNm)]);
-      retNote = "搬送先未定のため、帰投は救助現場から空港への直行で計算しています。";
-    }
-    const fly = rows.reduce((a, r) => a + r[1], 0);
-    const act = endu - rsv - fly + actAdj;
-    // 安全側に丸める（残りは切り捨て、不足は切り上げ）
-    const actMin = act >= 0 ? Math.floor(act) : -Math.ceil(-act);
-    const box = $("actBox");
-    box.className = "act-box" + (act < 0 ? " danger" : act < (+CFG.activityCautionMin || 15) ? " caution" : "");
-    const hm = (m) => { const a = Math.abs(m); return (a >= 60 ? Math.floor(a / 60) + "時間" : "") + (a % 60) + "分"; };
-    box.innerHTML =
-      '<div class="act-head">活動時間（飛行以外に使える時間）</div>' +
-      '<div class="act-val">' + (actMin < 0 ? "−" : "") + hm(actMin) + (Math.abs(actMin) >= 60 ? "<small>（" + Math.abs(actMin) + "分）</small>" : "") + "</div>" +
-      (act < 0 ? '<div class="act-alert">⚠ 飛行時間が搭載燃料での飛行可能時間を超えています</div>' :
-        act < (+CFG.activityCautionMin || 15) ? '<div class="act-alert">⚠ 活動時間が ' + (+CFG.activityCautionMin || 15) + " 分未満です</div>" : "") +
-      '<table class="act-calc">' +
-        '<tr><td>搭載燃料での飛行可能時間</td><td class="n">' + endu + " 分</td></tr>" +
-        (rsv ? '<tr><td>− 予備時間</td><td class="n">' + rsv + " 分</td></tr>" : "") +
-        rows.map((r) => '<tr><td>− ' + r[0] + '</td><td class="n">' + r[1].toFixed(1) + " 分</td></tr>").join("") +
-        (actAdj ? '<tr class="adj"><td>' + (actAdj > 0 ? "＋" : "−") + " 気流等による補正（パイロット判断）</td><td class=\"n\">" + (actAdj > 0 ? "+" : "−") + Math.abs(actAdj) + " 分</td></tr>" : "") +
-        '<tr class="eq"><td>＝ 活動時間</td><td class="n">' + act.toFixed(1) + " 分</td></tr>" +
-      "</table>" +
-      '<div class="act-adj"><span class="act-adj-l">気流等による補正（パイロット判断）</span>' +
-        '<button type="button" class="btn act-btn" data-adj="-5">−5分</button>' +
-        '<button type="button" class="btn act-btn" data-adj="-1">−1分</button>' +
-        '<span class="act-adj-v' + (actAdj ? " on" : "") + '">' + (actAdj > 0 ? "+" : actAdj < 0 ? "−" : "±") + Math.abs(actAdj) + "分</span>" +
-        '<button type="button" class="btn act-btn" data-adj="1">＋1分</button>' +
-        '<button type="button" class="btn act-btn" data-adj="5">＋5分</button>' +
-        '<button type="button" class="btn act-btn reset" data-adj="0"' + (actAdj ? "" : " disabled") + ">補正なし</button></div>" +
-      '<div class="act-note">飛行時間は巡航 ' + spd + "kt・無風の直線距離による目安です（離着陸・旋回・風の影響を含みません）。" + retNote +
-      "搭載燃料・予備時間は config.js の enduranceMin / fuelReserveMin で変更できます。</div>";
+  /* 区間カード・合計・ナビゲーションログ・活動時間・タイムライン（所要時間に関わる表示） */
+  function renderTimes(st) {
+    // 区間カード
+    const wrap = $("legs");
+    wrap.innerHTML = "";
+    st.legs.forEach((l) => {
+      const mag = (l.brg - CFG.magneticVariation + 360) % 360;
+      const tl = tol(l.cls), cru = l.nm / CFG.cruiseSpeedKt * 60, adj = legAdj[l.cls] || 0;
+      const ete = Math.max(0, Math.ceil(cru + tl.min - 1e-9) + adj);
+      const div = document.createElement("div");
+      div.className = "card leg " + l.cls;
+      const hasWp = l.wps && l.wps.length;
+      div.innerHTML =
+        '<div class="leg-title">' + l.title + (hasWp ? '　<span class="warn" style="color:var(--cyan)">経由地 ' + l.wps.length + " 点</span>" : "") + "</div>" +
+        '<div class="leg-route">' + l.pts.map((p) => esc(p.name)).join(" → ") + "</div>" +
+        '<div class="leg-grid">' +
+          '<div class="kv"><div class="k">' + (hasWp ? "経由地経由の距離" : "直線距離") + '</div><div class="v">' + fmtNum(l.nm, 1) + "<small>NM</small></div>" +
+            '<div class="v2">' + fmtNum(l.km, 1) + " km" + (hasWp ? "（直行 " + fmtNum(l.direct / KM_PER_NM, 1) + " NM）" : "") + "</div></div>" +
+          '<div class="kv brg"><div class="k">' + (hasWp ? "第1レグ 真方位" : "真方位 (TRUE)") + '</div><div class="v">' + fmtBrg(l.brg) + "</div>" +
+            '<div class="v2">磁方位 参考 ' + fmtBrg(mag) + " M</div></div>" +
+          '<div class="kv ete"><div class="k">所要時間 目安（' + CFG.cruiseSpeedKt + 'kt・無風）</div>' +
+            '<div class="v ete-v"><span class="ete-n' + (adj ? " on" : "") + '">' + ete + "<small>分</small></span>" +
+              '<span class="ete-btns"><button type="button" class="btn ete-btn" data-leg="' + l.cls + '" data-d="1" title="1分増やす" aria-label="1分増やす">△</button>' +
+              '<button type="button" class="btn ete-btn" data-leg="' + l.cls + '" data-d="-1" title="1分減らす" aria-label="1分減らす">▽</button></span></div>' +
+            '<div class="v2">' + (tl.min ? "巡航 " + cru.toFixed(1) + "分＋" + tl.text : "巡航 " + cru.toFixed(1) + "分") +
+              (adj ? '<span class="ete-adj">　補正 ' + adjTxt(adj) + ' <button type="button" class="ete-reset" data-leg="' + l.cls + '" data-d="0">戻す</button></span>' : "") + "</div></div>" +
+          '<div class="kv"><div class="k">到着地 標高</div><div class="v">' + elevHtmlSmall(elevOf(l.to)) + "</div></div>" +
+        "</div>";
+      wrap.appendChild(div);
+    });
+
+    // 合計
+    const tot = st.legs.reduce((a, l) => a + l.km, 0);
+    const totNm = tot / KM_PER_NM;
+    renderNavlog();
+    $("totalVal").innerHTML = fmtNum(totNm, 1) + ' <small style="font-size:.45em">NM</small>';
+    $("totalSub").innerHTML = fmtNum(tot, 1) + " km　／　所要 目安 " + st.legs.reduce((a, l) => a + Math.max(0, Math.ceil(l.nm / CFG.cruiseSpeedKt * 60 + tol(l.cls).min - 1e-9) + (legAdj[l.cls] || 0)), 0) + " 分（" +
+      CFG.cruiseSpeedKt + "kt・無風" + (TO_MIN() + LD_MIN() ? "・離着陸を含む" : "") + (st.legs.some((l) => legAdj[l.cls]) ? "・区間の補正を含む" : "") + "・現場/搬送先の滞在時間を除く）<br>" +
+      (st.hosp ? "空港 → 現場 → 搬送先 → 空港（3区間）" : "空港 → 現場（片道）※帰投分は含みません") +
+      (st.wps.length ? "<br>経由地 " + st.wps.length + " 点を含む（全レグ " + st.legs.reduce((a, l) => a + l.segs.length, 0) + "）" : "");
+    renderActivity(st);
+    if (typeof renderTimeline === "function") renderTimeline(st);
   }
 
+  /* 救助活動時間（救助現場で使える時間）
+   *  ＝ 搭載燃料での飛行可能時間 − 予備時間 − 全行程の飛行時間 − 病院での引継ぎ時間 ＋ 気流等の補正
+   *  現場直行モードでも燃料計算には帰投が必要なため、現場→帰投先の直行を加えて計算。
+   *  タイムラインと同じ値になるよう、区間ごとの飛行時間を分単位（切り上げ）にして計算する。 */
+  let actAdj = 0;   // パイロット判断による補正（分）。当日の気流等。次の実行でも保持
+  let tlHand = Math.max(0, CFG.handoverMin == null || isNaN(+CFG.handoverMin) ? 10 : +CFG.handoverMin);   // 既定 10分   // 病院での引継ぎ時間
+  function planTimes(st) {
+    const spd = CFG.cruiseSpeedKt, endu = +CFG.enduranceMin || 75, rsv = +CFG.fuelReserveMin || 0;
+    const legs = st.legs.map((l) => {
+      const t = tol(l.cls), cru = l.nm / spd * 60, adj = legAdj[l.cls] || 0;
+      return { cls: l.cls, title: l.title.replace(/^区間[①②③]\s*/, ""), from: l.from.name, to: l.to.name, cru, tol: t, adj,
+        base: Math.max(0, Math.ceil(cru + t.min - 1e-9) + adj) };
+    });
+    if (!st.hosp) {
+      const t = tol("siteRet"), cru = distKm(st.site, st.ret) / KM_PER_NM / spd * 60;
+      legs.push({ cls: "l3", title: "帰投", direct: true, from: "救助現場", to: st.ret.name, cru, tol: t, adj: 0,
+        base: Math.ceil(cru + t.min - 1e-9) });
+    }
+    const flyBase = legs.reduce((a, l) => a + l.base, 0);
+    // 気流等の補正を各区間に配分（合計がちょうど flyBase − actAdj になるよう整数で配分）
+    const target = Math.max(0, flyBase - actAdj);
+    const raw = legs.map((l) => (flyBase > 0 ? l.base * target / flyBase : 0));
+    const ints = raw.map(Math.floor);
+    let rest = target - ints.reduce((a, v) => a + v, 0);
+    raw.map((v, i) => [v - ints[i], i]).sort((x, y) => y[0] - x[0]).forEach(([, i]) => { if (rest > 0) { ints[i]++; rest--; } });
+    legs.forEach((l, i) => { l.min = ints[i]; });
+    const hand = st.hosp ? tlHand : 0;
+    const limit = endu - rsv;
+    const act = limit - flyBase + actAdj - hand;      // 救助活動時間（整数）
+    return { legs, flyBase, fly: target, hand, limit, endu, rsv, act, spd };
+  }
+
+  /* ルート図の左：タイムラインと同じ「救助活動時間」と「病院での引継ぎ時間」を表示 */
+  // 燃料限界の超過分 → 追加が必要な燃料（超過1分あたり fuelLitersPerMin ℓ、既定6ℓ）
+  const LPM = () => (CFG.fuelLitersPerMin == null || isNaN(+CFG.fuelLitersPerMin) ? 6 : +CFG.fuelLitersPerMin);
+  const fuelAddHtml = (overMin) => overMin > 0 ? '<span class="fuel-add">　' + fmtNum(overMin * LPM(), 0) + "ℓ燃料を追加してください。</span>" : "";
+  const rescueOf = (P) => Math.max(0, P.act + tlRescueOff);
+  function renderActivity(st) {
+    const P = planTimes(st), rescue = rescueOf(P), short = P.act < 0;
+    const caution = +CFG.activityCautionMin || 15;
+    const box = $("actBox");
+    box.className = "act-box" + (short ? " danger" : rescue < caution ? " caution" : "");
+    const hm = (m) => { const a = Math.abs(m); return (a >= 60 ? Math.floor(a / 60) + "時間" : "") + (a % 60) + "分"; };
+    box.innerHTML =
+      '<div class="act-head">救助活動時間</div>' +
+      '<div class="act-val">' + hm(rescue) + (rescue >= 60 ? "<small>（" + rescue + "分）</small>" : "") + "</div>" +
+      (short ? '<div class="act-alert">⚠ 燃料不足：飛行時間' + (P.hand ? "＋引継ぎ時間" : "") + "が飛行可能時間を " + (-P.act) + " 分超えています" + fuelAddHtml(-P.act) + "</div>" :
+        rescue < caution ? '<div class="act-alert">⚠ 救助活動時間が ' + caution + " 分未満です</div>" : "") +
+      '<div class="act-head act-head2">病院での引継ぎ時間</div>' +
+      (st.hosp ? '<div class="act-val hand">' + hm(P.hand) + "</div>"
+               : '<div class="act-none">なし（搬送先未定）</div>') +
+      '<div class="act-note">いずれもタイムラインの値を表示しています（変更はタイムラインのボタンで）。</div>';
+  }
+
+  // 区間カードの所要時間 △▽
+  $("legs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-leg]");
+    if (!b || !state) return;
+    const k = b.dataset.leg, d = +b.dataset.d;
+    if (d === 0) legAdj[k] = 0;
+    else {
+      const l = state.legs.find((x) => x.cls === k);
+      const base = l ? Math.ceil(l.nm / CFG.cruiseSpeedKt * 60 + tol(k).min - 1e-9) : 0;
+      legAdj[k] = Math.max(-base, Math.min(60, (legAdj[k] || 0) + d));    // 0分未満にはしない
+    }
+    renderTimes(state);
+  });
   $("actBox").addEventListener("click", (e) => {
     const b = e.target.closest(".act-btn");
     if (!b || !state) return;
     const v = +b.dataset.adj;
     actAdj = v === 0 ? 0 : Math.max(-60, Math.min(60, actAdj + v));
     renderActivity(state);
+    renderTimeline(state);
   });
 
   // ナビゲーションログ表
@@ -665,8 +820,21 @@
           '<td class="nm">' + ((elevOf(g.to) && elevOf(g.to).ok) ? fmtNum(elevOf(g.to).m * FT_PER_M, 0) + ' <span class="sub">(' + fmtNum(elevOf(g.to).m, 0) + " m)</span>" : "―") + "</td>" +
           '<td class="l as-cell">' + asCellHtml(g) + "</td></tr>";
       });
+      const tl = tol(l.cls);
+      if (tl.min) {
+        cumMin += tl.min;
+        const where = (tl.to ? esc(l.from.name) + "で離陸" + tl.to + "分" : "") + (tl.to && tl.ld ? "　" : "") + (tl.ld ? esc(l.to.name) + "で着陸" + tl.ld + "分" : "");
+        h += '<tr class="sec tol ' + l.cls + '"><td></td><td class="l"></td><td class="l" colspan="7">＋ ' + where + "</td>" +
+          "<td>" + tl.min.toFixed(1) + "</td><td>" + cumMin.toFixed(1) + '</td><td></td><td class="l"></td></tr>';
+      }
+      const la = legAdj[l.cls] || 0;
+      if (la) {
+        cumMin += la;
+        h += '<tr class="sec tol ' + l.cls + '"><td></td><td class="l"></td><td class="l" colspan="7">' + (la > 0 ? "＋" : "−") + " 所要時間の補正（区間カードの△▽）</td>" +
+          "<td>" + (la > 0 ? "+" : "−") + Math.abs(la).toFixed(1) + "</td><td>" + cumMin.toFixed(1) + '</td><td></td><td class="l"></td></tr>';
+      }
     });
-    h += '<tr class="tot"><td></td><td class="l" colspan="5">合計（' + spd + "kt・無風）</td><td class=\"nm\">" + fmtNum(cumNm, 1) +
+    h += '<tr class="tot"><td></td><td class="l" colspan="5">合計（' + spd + "kt・無風" + (TO_MIN() + LD_MIN() ? "＋離着陸" : "") + "）</td><td class=\"nm\">" + fmtNum(cumNm, 1) +
       '</td><td></td><td class="sub">' + fmtNum(cumNm * KM_PER_NM, 1) + "</td><td></td><td>" + cumMin.toFixed(1) + "</td><td></td><td></td></tr>";
     $("navlog").innerHTML = h;
   }
@@ -682,6 +850,7 @@
 
   function elevOf(p) {
     if (!state || !p) return null;
+    if ("_elev" in p) return p._elev;
     if (p.isWp) return p.elev || null;
     if (p === state.site) return state.elev.site;
     if (p === state.hosp) return state.elev.hosp;
@@ -882,7 +1051,7 @@
   function fitMap() {
     const st = state, box = $("mapBox");
     const W = box.clientWidth || 800, H = box.clientHeight || 500, pad = 70;
-    const pts = [st.base, st.site].concat(st.hosp ? [st.hosp] : [], st.wps || []);
+    const pts = [st.dep, st.ret, st.site].concat(st.hosp ? [st.hosp] : [], st.wps || []);
     let z = MAP_MAX_Z - 2;
     for (; z > MAP_MIN_Z; z--) {
       const xs = pts.map((p) => wx(p.lon, z)), ys = pts.map((p) => wy(p.lat, z));
@@ -1008,7 +1177,8 @@
         '<text x="' + (q.x + 12) + '" y="' + (q.y + 5) + '" fill="#fff" font-size="14" font-weight="800" ' + halo + ">" +
         esc(w.code + (w.name !== w.code ? " " + w.name : "")) + "</text>";
     });
-    g += label(st.base, "✈ " + st.base.name, "#30d158");
+    g += label(st.dep, "✈ " + (st.depIsBase ? "" : "出発 ") + st.dep.name, "#30d158");
+    if (st.ret !== st.dep) g += label(st.ret, "⌂ 帰投 " + st.ret.name, "#30d158");
     if (st.hosp) g += label(st.hosp, (st.hosp.type === "dp" ? "D " : "H ") + shortName(st.hosp.name), "#ffd60a");
     const ringPx = Math.max(0, ...(CFG.siteRingsM || []).map((rm) => rm / mPerPx).filter((r) => r >= 3));
     g += label(st.site, "✚ 救助現場", "#ff3b30", Math.max(16, ringPx + 10));
@@ -1040,7 +1210,8 @@
     a.download = "briefing_" + ts + (state.hosp ? "_3pt" : "_direct") + (simple ? "_simple" : "") + ".kml";
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    toast("KMLを保存しました（ダブルクリックで Google Earth Pro が開きます）");
+    if (IS_TOUCH) toast("KMLを保存しました（「ファイル」アプリに保存されます）");
+    else toast("KMLを保存しました。自動で開かない場合は「❓ 自動で開く設定」を参照");
   }
 
   /*  KML生成
@@ -1054,9 +1225,10 @@
     const AGL = CFG.routeAGL_m;
     const elevM = (e) => (e && e.ok ? e.m : 0);
     const pts = [
-      { p: st.base, e: st.elev.base, style: "sBase", label: st.base.name },
+      { p: st.dep, e: st.elev.base, style: "sBase", label: (st.depIsBase ? "" : "出発 ") + kmlSafe(st.dep.name) },
       { p: st.site, e: st.elev.site, style: "sSite", label: "救助現場" }
     ];
+    if (st.ret !== st.dep) pts.push({ p: st.ret, e: st.ret._elev, style: "sBase", label: "帰投 " + kmlSafe(st.ret.name) });
     if (st.hosp) pts.push({ p: st.hosp, e: st.elev.hosp, style: "sHosp", label: kmlSafe(shortName(st.hosp.name)) });
     const wpPts = (st.wps || []).map((w) => ({ p: w, e: w.elev, style: "sWp", label: kmlSafe(w.code + (w.name !== w.code ? " " + w.name : "")) }));
 
@@ -1434,7 +1606,7 @@
 
   // 実行時：ルート周辺の空域を取得し、各レグの通過空域を算出
   async function asForRoute(st) {
-    const pts = [st.base, st.site].concat(st.hosp ? [st.hosp] : [], st.wps || []);
+    const pts = [st.dep, st.ret, st.site].concat(st.hosp ? [st.hosp] : [], st.wps || []);
     const lats = pts.map((p) => p.lat), lons = pts.map((p) => p.lon);
     const tiles = asTilesForBBox(Math.min(...lats), Math.min(...lons), Math.max(...lats), Math.max(...lons));
     st.asTiles = tiles;
@@ -1534,6 +1706,8 @@
 
     // 参考として表示する既存地点（入力済みのもの）
     pk.ctx = [{ p: baseP, txt: "✈ " + baseP.name, col: "#30d158" }];
+    const dsel0 = getDep();
+    if (dsel0.p && !dsel0.isBase && pk.input !== $("depInput")) pk.ctx.push({ p: dsel0.p, txt: "✈ 出発 " + dsel0.p.name, col: "#30d158" });
     const sv = parseCoord($("siteInput").value), hv = parseCoord($("hospInput").value);
     if (sv.lat !== undefined && pk.input !== $("siteInput")) pk.ctx.push({ p: sv, txt: "✚ 救助現場", col: "#ff3b30" });
     if (hv.lat !== undefined && pk.input !== $("hospInput")) pk.ctx.push({ p: hv, txt: "H 搬送先", col: "#ffd60a" });
@@ -1677,6 +1851,7 @@
   }
 
   $("sitePick").addEventListener("click", () => openPicker({ title: "救助現場を地図で指定", input: $("siteInput") }));
+  $("depPick").addEventListener("click", () => openPicker({ title: "出発地を地図で指定", input: $("depInput"), anchor: baseP, anchorName: baseP.name }));
   $("hospPick").addEventListener("click", () => openPicker({ title: "搬送先（病院・ドッキングポイント）を地図で指定", input: $("hospInput") }));
 
   /* ------------------------------------------------------------------
@@ -1988,7 +2163,7 @@
     if (!b) return;
     wxS.sel = +b.dataset.i; renderWx();
   });
-  $("wxReload").addEventListener("click", () => { if (state) loadWx(state); });
+  $("wxReload").addEventListener("click", () => { if (state) { loadWx(state); loadSiteWind(state); } });
 
   /* ------------------------------------------------------------------
    *  QRコード生成（バイトモード・誤り訂正 M/L、外部ライブラリなし）
@@ -2174,7 +2349,7 @@
     const r6 = (v) => Math.round(v * 1e6) / 1e6;   // 小数6桁（約0.1m）
     const p = pts.map((q, i) => {
       const k = i === 0 ? "B" : i === pts.length - 1 ? "S" : "W";
-      const name = k === "B" ? st.base.name : k === "S" ? "救助現場" : (q.name || q.code || "WP" + i);
+      const name = k === "B" ? st.dep.name : k === "S" ? "救助現場" : (q.name || q.code || "WP" + i);
       return [k, name, r6(q.lat), r6(q.lon)];
     });
     const obj = { v: 1, t: isoJst(st.time), p };
@@ -2209,6 +2384,250 @@
   $("qrModal").addEventListener("click", (e) => { if (e.target.id === "qrModal") closeIpadQr(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("qrModal").classList.contains("hidden")) closeIpadQr(); });
   $("qrCopy").addEventListener("click", () => copyText($("qrText").value));
+
+  /* ------------------------------------------------------------------
+   *  救助現場の風（地上・上空1500ft）
+   *   地上（実測）：気象庁アメダス（最寄りの風観測点、10分ごと）
+   *   現場付近・上空：Open-Meteo 経由の気象庁メソモデル（MSM）予報値
+   *     1500ft MSL／現場上空1500ft AGL は、気圧面（1000〜700hPa）の高さと風から高度で内挿
+   * ------------------------------------------------------------------ */
+  const PLEVELS = [1000, 975, 950, 925, 900, 850, 800, 700];
+  const DIR16 = ["北", "北北東", "北東", "東北東", "東", "東南東", "南東", "南南東", "南", "南南西", "南西", "西南西", "西", "西北西", "北西", "北北西"];
+  const dirName = (d) => DIR16[Math.round(((d % 360) + 360) % 360 / 22.5) % 16];
+  const MS_TO_KT = 1.94384;
+  let amedasTable = null;      // 観測点表（初回のみ取得）
+  let windSeq = 0;
+
+  async function fetchJson(url, ms) {
+    const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), ms || 8000);
+    try { const r = await fetch(url, { signal: ctrl.signal, cache: "no-store" }); if (!r.ok) throw new Error("HTTP " + r.status); return await r.json(); }
+    finally { clearTimeout(t); }
+  }
+  async function fetchText(url) {
+    const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 8000);
+    try { const r = await fetch(url, { signal: ctrl.signal, cache: "no-store" }); if (!r.ok) throw new Error("HTTP " + r.status); return await r.text(); }
+    finally { clearTimeout(t); }
+  }
+
+  // アメダス：最寄りの風観測点の最新値
+  async function amedasWind(p) {
+    if (!amedasTable) amedasTable = fetchJson("https://www.jma.go.jp/bosai/amedas/const/amedastable.json", 10000).catch((e) => { amedasTable = null; throw e; });
+    const table = await amedasTable;
+    const lt = (await fetchText("https://www.jma.go.jp/bosai/amedas/data/latest_time.txt")).trim();   // 例 2026-11-27T09:50:00+09:00
+    const stamp = lt.replace(/[-:T]/g, "").slice(0, 12) + "00";
+    const map = await fetchJson("https://www.jma.go.jp/bosai/amedas/data/map/" + stamp + ".json", 10000);
+    const toDeg = (a) => a[0] + a[1] / 60;
+    const cands = Object.keys(table).map((id) => {
+      const s = table[id];
+      return { id, name: s.kjName, alt: s.alt, lat: toDeg(s.lat), lon: toDeg(s.lon) };
+    }).map((s) => Object.assign(s, { km: distKm(p, s) })).sort((a, b) => a.km - b.km);
+    for (const s of cands.slice(0, 15)) {
+      const d = map[s.id];
+      if (!d || !d.wind || d.wind[0] === null || d.wind[1] !== 0 || !d.windDirection || d.windDirection[0] === null) continue;   // 風の観測がない／品質不良は飛ばす
+      const code = d.windDirection[0], ms = d.wind[0];
+      return { st: s, ms, kt: ms * MS_TO_KT, calm: code === 0 || ms === 0, dir: code * 22.5, time: lt.slice(11, 16), brg: bearing(p, s) };
+    }
+    throw new Error("近くに風の観測点がありません");
+  }
+
+  // Open-Meteo（気象庁MSM）：現在時刻に最も近い時刻の高度別の風
+  async function msmProfile(p) {
+    const vars = ["wind_speed_10m", "wind_direction_10m"].concat(...PLEVELS.map((l) => ["wind_speed_" + l + "hPa", "wind_direction_" + l + "hPa", "geopotential_height_" + l + "hPa"]));
+    const url = "https://api.open-meteo.com/v1/forecast?latitude=" + p.lat.toFixed(4) + "&longitude=" + p.lon.toFixed(4) +
+      "&hourly=" + vars.join(",") + "&models=jma_msm&wind_speed_unit=kn&timeformat=unixtime&past_hours=2&forecast_hours=3";
+    const j = await fetchJson(url, 10000);
+    if (!j.hourly || !j.hourly.time) throw new Error(j.reason || "データなし");
+    const H = j.hourly, now = Date.now() / 1000;
+    let k = 0;
+    H.time.forEach((t, i) => { if (Math.abs(t - now) < Math.abs(H.time[k] - now)) k = i; });
+    const uv = (dir, spd) => ({ u: -spd * Math.sin(rad(dir)), v: -spd * Math.cos(rad(dir)) });
+    const prof = [];
+    const ground = j.elevation;                       // 地点の地表標高（m）
+    if (H.wind_speed_10m[k] !== null) prof.push(Object.assign({ h: ground + 10 }, uv(H.wind_direction_10m[k], H.wind_speed_10m[k])));
+    PLEVELS.forEach((l) => {
+      const h = H["geopotential_height_" + l + "hPa"][k], s = H["wind_speed_" + l + "hPa"][k], d = H["wind_direction_" + l + "hPa"][k];
+      if (h !== null && s !== null && d !== null && h > ground + 10) prof.push(Object.assign({ h }, uv(d, s)));
+    });
+    prof.sort((a, b) => a.h - b.h);
+    const at = (hm) => {                               // 高度 hm（m, MSL）の風を内挿
+      if (!prof.length) return null;
+      if (hm < ground) return { below: true };
+      let a = prof[0], b = prof[prof.length - 1];
+      if (hm <= a.h) b = a; else if (hm >= b.h) a = b;
+      else for (let i = 0; i < prof.length - 1; i++) if (prof[i].h <= hm && hm <= prof[i + 1].h) { a = prof[i]; b = prof[i + 1]; break; }
+      const f = b.h === a.h ? 0 : (hm - a.h) / (b.h - a.h);
+      const u = a.u + (b.u - a.u) * f, v = a.v + (b.v - a.v) * f;
+      return { kt: Math.hypot(u, v), dir: (deg(Math.atan2(-u, -v)) + 360) % 360 };
+    };
+    return { time: new Date(H.time[k] * 1000), ground, sfc: H.wind_speed_10m[k] === null ? null : { kt: H.wind_speed_10m[k], dir: H.wind_direction_10m[k] }, at };
+  }
+
+  // 風を表示する地点：救助現場（site）・搬送先（hosp）
+  const WIND_PT = {
+    site: { box: "siteWind", prop: "wind", word: "現場", head: "#ff8f87" },
+    hosp: { box: "hospWind", prop: "windH", word: "搬送先", head: "#ffe066" }
+  };
+  const windSeqs = { site: 0, hosp: 0 };
+  async function loadPointWind(st, key) {
+    const K = WIND_PT[key], P = st[key];
+    if (!P) { st[K.prop] = null; renderWind(st, key); return; }
+    const my = ++windSeqs[key];
+    st[K.prop] = { state: "loading" };
+    renderWind(st, key);
+    const [am, ms] = await Promise.all([
+      amedasWind(P).then((r) => ({ ok: true, r }), (e) => ({ ok: false, e: e.message })),
+      msmProfile(P).then((r) => ({ ok: true, r }), (e) => ({ ok: false, e: e.message }))
+    ]);
+    if (my !== windSeqs[key] || state !== st) return;
+    st[K.prop] = { state: "done", am, ms, siteElevM: () => (st.elev[key] && st.elev[key].ok ? st.elev[key].m : null) };
+    renderWind(st, key);
+  }
+  function loadSiteWind(st) { loadPointWind(st, "site"); loadPointWind(st, "hosp"); }
+  function renderSiteWind(st) { renderWind(st, "site"); renderWind(st, "hosp"); }
+
+  function renderWind(st, key) {
+    const K = WIND_PT[key], P = st[key];
+    const box = $(K.box);
+    if (!box) return;
+    const w = st[K.prop];
+    if (!P || !w) { box.innerHTML = ""; return; }
+    const head = '<div class="wind-head" style="color:' + K.head + '">風（参考）</div>';
+    if (w.state === "loading") { box.innerHTML = head + '<div class="muted">取得中…</div>'; return; }
+    const ft = (m) => fmtNum(m * FT_PER_M, 0);
+    const arrow = (dir) => '<span class="wind-arrow" style="transform:rotate(' + Math.round(dir + 180) + 'deg)" title="風の流れる向き">↑</span>';
+    const val = (dir, kt, calm) => calm || kt < 0.5 ? '<span class="wind-val">静穏</span>' :
+      '<span class="wind-val">' + fmtBrg(dir) + " " + Math.round(kt) + '<small>kt</small></span>' + arrow(dir) +
+      '<span class="wind-sub">' + dirName(dir) + "の風 " + (kt / MS_TO_KT).toFixed(1) + " m/s</span>";
+    const row = (label, body, src) => '<div class="wind-row"><div class="wind-l">' + label + '</div><div class="wind-b">' + body +
+      '<div class="wind-src">' + src + "</div></div></div>";
+    let h = head;
+    // 地上（アメダス実測）
+    if (w.am.ok) {
+      const a = w.am.r;
+      h += row("地上（実測）", val(a.dir, a.kt, a.calm),
+        "気象庁アメダス「" + esc(a.st.name) + "」観測 " + a.time + "（" + K.word + "から " + fmtBrg(bearing(P, a.st)) + " " + fmtNum(a.st.km / KM_PER_NM, 1) + "NM・観測点標高 " + ft(a.st.alt) + "ft）");
+    } else h += row("地上（実測）", '<span class="muted">取得不可</span>', "気象庁アメダス（" + esc(w.am.e) + "）");
+    if (w.ms.ok) {
+      const m = w.ms.r, tm = pad2((m.time.getUTCHours() + 9) % 24) + ":00";
+      const src = (alt) => "Open-Meteo（気象庁メソモデルMSM）" + tm + "の予報値" + (alt ? "・" + alt : "");
+      if (m.sfc) h += row(K.word + " 地上付近（予報）", val(m.sfc.dir, m.sfc.kt), src("地上10m"));
+      const g = w.siteElevM() !== null ? w.siteElevM() : m.ground;   // 地点の標高（国土地理院の標高を優先）
+      const msl = (1500 / FT_PER_M) < g ? { below: true } : m.at(1500 / FT_PER_M);   // 現場の地表より低い場合
+      h += row("1500ft MSL（予報）", msl && msl.below ? '<span class="muted">' + K.word + "の地表より下（" + K.word + "標高 " + ft(g) + "ft）</span>" : msl ? val(msl.dir, msl.kt) : "―",
+        src("海面上1500ft"));
+      const agl = m.at(g + 1500 / FT_PER_M);
+      h += row(K.word + "上空 1500ft AGL（予報）", agl && !agl.below ? val(agl.dir, agl.kt) : "―",
+        src(K.word + "標高 " + ft(g) + "ft＋1500ft＝" + ft(g + 1500 / FT_PER_M) + "ft MSL"));
+    } else h += row("上空（予報）", '<span class="muted">取得不可</span>', "Open-Meteo（" + esc(w.ms.e) + "）");
+    h += '<div class="wind-note">風向は風が吹いてくる方位（真方位）。矢印は風の流れる向き。予報値はモデルの推定で、山岳地形の局地的な風は再現されません。' +
+      "出典：気象庁アメダス／Open-Meteo（気象庁MSM、CC BY 4.0）</div>";
+    box.innerHTML = h;
+  }
+
+  /* ------------------------------------------------------------------
+   *  全行程の時間配分（タイムライン）
+   *   出発時刻＋各区間の飛行時間（巡航・無風。気流等の補正を飛行時間に配分）
+   *   ＋救助活動時間＋病院での引継ぎ時間 → 各地点の到着・出発時刻と燃料限界までの残り
+   * ------------------------------------------------------------------ */
+  let tlRescueOff = 0;   // 救助活動時間（自動算出値）からの増減（タイムラインのボタン）。次の実行でも保持
+  const hhmm = (d) => pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  function nowHHMM() { const d = new Date(); return hhmm(d); }
+
+  function renderTimeline(st) {
+    if (!st) return;
+    if (!$("tlDep").value) $("tlDep").value = nowHHMM();
+    const P = planTimes(st), spd = P.spd;
+    const fl = P.legs;
+    const hosp = !!st.hosp;
+    $("tlHandCtrl").classList.toggle("hidden", !hosp);
+    // 救助活動＝救助活動時間（燃料から自動算出）＋ボタンでの増減
+    const rescue = rescueOf(P);
+    $("tlRescue").textContent = rescue + "分";
+    $("tlRescueSub").innerHTML = P.act < 0 ? '<span class="bad">燃料不足（救助活動時間 −' + (-P.act) + "分）</span>" :
+      tlRescueOff ? '<span class="on">自動値 ' + P.act + "分から " + adjTxt(tlRescueOff) + '</span> <button type="button" class="ete-reset" data-tl="rescue" data-d="0">自動に戻す</button>'
+                  : "";
+    $("tlHand").textContent = tlHand + "分";
+
+    // 区間の並び
+    const segs = [{ k: "fly", cls: "l1", min: fl[0].min, name: "往路" }, { k: "rescue", cls: "rescue", min: rescue, name: "救助活動" }];
+    if (hosp) segs.push({ k: "fly", cls: "l2", min: fl[1].min, name: "搬送" }, { k: "hand", cls: "hand", min: tlHand, name: "引継ぎ" },
+                        { k: "fly", cls: "l3", min: fl[2].min, name: "帰投" });
+    else segs.push({ k: "fly", cls: "l3", min: fl[1].min, name: "帰投" });
+    const used = segs.reduce((a, s) => a + s.min, 0);
+    const limit = P.limit;
+    const spare = limit - used;
+
+    // 時刻
+    const [hh, mm] = ($("tlDep").value || nowHHMM()).split(":").map(Number);
+    const t0 = new Date(); t0.setHours(hh, mm, 0, 0);
+    const at = (min, up) => new Date(t0.getTime() + (up ? Math.ceil(min) : Math.floor(min)) * 60000);   // 到着は切り上げ（安全側）
+    let cum = 0;
+    const marks = [];   // 各区間の終了時刻
+    segs.forEach((s) => { cum += s.min; s.end = cum; marks.push(cum); });
+
+    const spareMin = spare >= 0 ? Math.floor(spare) : -Math.ceil(-spare);
+
+    // 帯グラフ
+    const span = Math.max(limit, used) || 1;
+    const pct = (m) => (m / span * 100);
+    let bar = "";
+    segs.forEach((s) => {
+      if (s.min <= 0) return;
+      const w = pct(s.min);
+      bar += '<div class="tl-seg ' + s.cls + '" style="width:' + w + '%" title="' + s.name + " " + Math.round(s.min) + '分">' +
+        (w >= 7 ? s.name + " " + Math.round(s.min) + "分" : w >= 3.5 ? Math.round(s.min) : "") + "</div>";
+    });
+    if (spare > 0) bar += '<div class="tl-seg spare" style="width:' + pct(spare) + '%">' + (pct(spare) >= 7 ? "残り " + spareMin + "分" : "") + "</div>";
+    bar += '<div class="tl-lim' + (spare < 0 ? " bad" : "") + '" style="left:calc(' + pct(limit) + '% - 1px)" title="燃料限界"></div>';
+    $("tlBar").innerHTML = bar;
+    // 時刻目盛：帯の実際の幅（px）で各時刻の表示範囲を計算（同じ時刻は1つにまとめる）
+    const bw = $("tlBar").clientWidth || 800, TW = 82, SP = 10;   // 1つの時刻の幅（約）・最小間隔
+    const ms = [];
+    [0].concat(marks, [limit]).sort((a, b) => a - b).forEach((m) => { if (!ms.some((x) => Math.abs(x - m) < 0.01)) ms.push(m); });
+    const pts = ms.map((m) => {
+      const p = pct(m), x = p / 100 * bw;
+      const al = x < TW / 2 ? "first" : x > bw - TW / 2 ? "last" : "";
+      const x0 = al === "first" ? x : al === "last" ? x - TW : x - TW / 2;
+      return { m, p, al, x0, x1: x0 + TW };
+    });
+    // 重なる時刻は下の段へずらして、すべての時刻を表示（最大3段）
+    const rowEnd = [];
+    let ax = "", rows = 1;
+    pts.forEach((t) => {
+      let r = 0;
+      while (r < 3 && rowEnd[r] != null && rowEnd[r] + SP > t.x0) r++;
+      if (r >= 3) r = 2;
+      rowEnd[r] = t.x1; rows = Math.max(rows, r + 1);
+      ax += '<span class="tl-tick' + (t.al ? " " + t.al : "") + (t.m === limit ? " lim" + (spare < 0 ? " bad" : "") : "") + '" style="left:' + t.p + "%;top:" + (r * 34 + 6) + "px;--up:" + (r * 34 + 10) + 'px">' +
+        hhmm(at(t.m, t.m !== limit && t.m !== 0)) + "</span>";
+    });
+    $("tlAxis").style.height = (rows * 34 + 10) + "px";
+    $("tlAxis").innerHTML = ax;
+
+    // まとめ
+    const flyAdj = fl.reduce((a, f) => a + f.min, 0);
+    $("tlSum").innerHTML = "飛行 <b>" + Math.round(flyAdj) + "分</b>　＋　救助活動 <b>" + rescue + "分</b>" + (hosp ? "　＋　引継ぎ <b>" + tlHand + "分</b>" : "") +
+      "　＝　<b>" + Math.ceil(used) + "分</b>（燃料での飛行可能時間 " + limit + "分）<br>" +
+      (spare >= 0 ? '<span class="ok">燃料限界まで 残り <b>' + spareMin + "分</b></span>"
+                  : '<span class="bad">⚠ 燃料限界を <b>' + (-spareMin) + "分</b> 超過しています</span>" + fuelAddHtml(-spareMin));
+    $("tlNote").textContent = "";
+  }
+  $("tlDep").addEventListener("change", () => renderTimeline(state));
+  $("tlDep").addEventListener("input", () => renderTimeline(state));
+  $("tlNow").addEventListener("click", () => { $("tlDep").value = nowHHMM(); renderTimeline(state); });
+  let tlRz = 0;
+  window.addEventListener("resize", () => { clearTimeout(tlRz); tlRz = setTimeout(() => { if (state) renderTimeline(state); }, 150); });
+  $("tlCard").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tl]");
+    if (!b || !state) return;
+    const d = +b.dataset.d;
+    if (b.dataset.tl === "rescue") {
+      const act = planTimes(state).act;
+      tlRescueOff = d === 0 ? 0 : Math.max(-Math.max(0, act), Math.min(120, tlRescueOff + d));
+    } else tlHand = Math.max(0, Math.min(180, tlHand + d));
+    renderActivity(state);          // 引継ぎ時間は救助活動時間の計算にも入る
+    renderTimeline(state);
+  });
 
   // テスト用に公開
   window.__briefing = { parseCoord, fmtDMS, distKm, bearing, parseMetar, parseTaf, elemsLine, buildIpadPayload: () => buildIpadPayload(state), QR };
