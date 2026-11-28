@@ -889,9 +889,10 @@
     const limit = endu - rsv;                         // 燃料限界（いま設定している燃料での飛行可能時間）
     const baseLimit = baseEndu() - rsv;               // 救助活動時間の基準（既定燃料。燃料を変えても変わらない）
     // 救助活動時間：既定燃料・既定の引継ぎ時間（アイドル燃費）で計算。燃料搭載量・引継ぎ時間を変えても変わらない
-    const act = Math.floor(baseLimit - flyBase + actAdj - (st.hosp ? HAND_DEF * handRate0() : 0) + 1e-9);
+    // 引継ぎ中の燃料は飛行分に換算し、1分単位に切り上げ（安全側。帰投完了と燃料限界の位置がずれないようにする）
+    const act = baseLimit - flyBase + actAdj - (st.hosp ? Math.ceil(HAND_DEF * handRate0() - 1e-9) : 0);
     const hr = handRate();                            // 引継ぎ1分の燃料（飛行分換算）
-    return { legs, flyBase, fly: target, hand, hr, handF: hand * hr, limit, baseLimit, endu, rsv, act, spd };
+    return { legs, flyBase, fly: target, hand, hr, handF: Math.ceil(hand * hr - 1e-9), limit, baseLimit, endu, rsv, act, spd };
   }
 
   /* ルート図の左：タイムラインと同じ「救助活動時間」と「病院での引継ぎ時間」を表示 */
@@ -900,7 +901,7 @@
   const rescueOf = (P) => Math.max(0, P.act + tlRescueOff);
   function renderActivity(st) {
     const P = planTimes(st), rescue = rescueOf(P);
-    const over = Math.ceil(P.fly + rescue + P.handF - P.limit - 1e-9), short = over > 0;   // 全行程が燃料限界を超える分
+    const over = P.fly + rescue + P.handF - P.limit, short = over > 0;   // 全行程が燃料限界を超える分
     const caution = +CFG.activityCautionMin || 15;
     const box = $("actBox");
     box.className = "act-box" + (short ? " danger" : rescue < caution ? " caution" : "");
@@ -3221,7 +3222,9 @@
     if (D.hosp) segs.push({ cls: "l2", min: D.l2, name: "搬送" }, { cls: "hand", min: D.hand, name: "引継" }, { cls: "l3", min: D.l3, name: "帰投" });
     else segs.push({ cls: "l3", min: D.l3, name: "帰投" });
     // 燃料は「飛行分」で数える。引継ぎ中はアイドルで 1分あたり D.hr 分ぶん（既定 220/360）
-    const hr = D.hr == null ? 1 : D.hr, rate = (x) => (x.cls === "hand" ? hr : 1);
+    const hr = D.hr == null ? 1 : D.hr;
+    const handFuel = D.hand > 0 ? Math.ceil(D.hand * hr - 1e-9) : 0;       // 引継ぎ中の燃料（飛行分、1分単位に切り上げ）
+    const rate = (x) => (x.cls === "hand" ? (x.min > 0 ? handFuel / x.min : 0) : 1);
     const used = segs.reduce((a, x) => a + x.min, 0);                     // 時刻上の全行程（分）
     const usedF = segs.reduce((a, x) => a + x.min * rate(x), 0);          // 燃料上の全行程（飛行分）
     const limit = D.limit, spare = limit - usedF;
@@ -3277,7 +3280,7 @@
     });
     const fly = D.l1 + (D.hosp ? D.l2 : 0) + D.l3;
     let sum2 = "";
-    const sum = "飛行 <b>" + fly + "分</b>　＋　救助活動 <b>" + rescue + "分</b>" + (D.hosp ? "　＋　引継 <b>" + D.hand + "分</b>" + (hr < 1 && D.hand > 0 ? '<small class="tl-idle">（アイドル：燃料は飛行 ' + (Math.round(D.hand * hr * 10) / 10) + "分ぶん）</small>" : "") : "") +
+    const sum = "飛行 <b>" + fly + "分</b>　＋　救助活動 <b>" + rescue + "分</b>" + (D.hosp ? "　＋　引継 <b>" + D.hand + "分</b>" + (hr < 1 && D.hand > 0 ? '<small class="tl-idle">（アイドル：燃料は飛行 ' + handFuel + "分ぶん）</small>" : "") : "") +
       "　＝　<b>" + Math.ceil(used) + "分</b>（燃料での飛行可能時間 " + limit + "分" + (rsv > 0 ? "＋予備 " + rsv + "分" : "") + "）" +
       "";
     // 残飛行時間：燃料限界まで（予備燃料を残す）／予備燃料を含めた燃料切れまで。マイナスは不足
@@ -3491,7 +3494,7 @@
       $("tlRescue").textContent = V.rescue + "分"; $("tlRescueSub").innerHTML = V.sub; $("tlHand").textContent = hand + "分";
       $("tlBar").innerHTML = V.bar; $("tlAxis").style.height = V.axisH + "px"; $("tlAxis").innerHTML = V.axis; $("tlSum").innerHTML = V.sum;
       const hm = (m) => { const a = Math.abs(m); return (a >= 60 ? Math.floor(a / 60) + "時間" : "") + (a % 60) + "分"; };
-      const box = $("actBox"), rescue = V.rescue, over = Math.ceil(D.fly + rescue + (D.hosp ? hand * hrOf() : 0) - limitOf() - 1e-9), short = over > 0;
+      const box = $("actBox"), rescue = V.rescue, over = D.fly + rescue + (D.hosp ? Math.ceil(hand * hrOf() - 1e-9) : 0) - limitOf(), short = over > 0;
       box.className = "act-box" + (short ? " danger" : rescue < D.caution ? " caution" : "");
       box.innerHTML = '<div class="act-head">救助活動時間</div><div class="act-val">' + hm(rescue) + (rescue >= 60 ? "<small>（" + rescue + "分）</small>" : "") + "</div>" +
         (short ? '<div class="act-alert">' + ((F ? F.rsv : (D.rsv || 0)) < over ? "⛔ 燃料不足：予備燃料を使い切っても " + (over - (F ? F.rsv : (D.rsv || 0))) + " 分足りません" : "⚠ 燃料限界を " + over + " 分超過：予備燃料に食い込みます") + '<span class="fuel-add">　' + Math.ceil(over * lpmOf()).toLocaleString() + (F ? UL[F.unit] : "ℓ") + "燃料を追加してください。</span></div>"
