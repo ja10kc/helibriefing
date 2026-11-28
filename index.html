@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="ja" data-build="ipad">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -15,6 +15,14 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<!-- 読み込み失敗時の案内：style.css が読めれば非表示。app.js が動かないときも表示 -->
+<div id="loadWarn" style="background:#fff3cd;color:#000;border:4px solid #d00;padding:16px 20px;margin:12px;font-size:18px;line-height:1.7;font-family:sans-serif">
+  <b style="color:#c00;font-size:22px">⚠ ソフトが正しく読み込まれていません</b><br>
+  zip ファイルの中から直接 index.html を開いていませんか？<br>
+  ① zip を右クリック →「すべて展開」<br>
+  ② 展開してできたフォルダ「HeliBriefing」の中の index.html を開いてください。<br>
+  <small>index.html と同じフォルダに style.css・app.js・config.js・share-css.js が必要です。展開しても直らない場合は、このファイル一式を入れ直してください。</small>
+</div>
 
 <header class="top">
   <div class="brand">
@@ -111,6 +119,11 @@
           <div class="wp-list" id="wpList3"></div>
         </div>
       </div>
+    </div>
+
+    <div class="field sec-box sec-fuel">
+      <label><span class="badge green">燃料</span> 燃料・飛行可能時間 <small>（救助活動時間・タイムラインに反映）</small></label>
+      <div id="fuelIn"></div>
     </div>
 
     <div class="actions">
@@ -217,8 +230,10 @@
             <button type="button" class="btn act-btn tl-btn" data-tl="hand" data-d="1">＋1分</button>
             <button type="button" class="btn act-btn tl-btn" data-tl="hand" data-d="5">＋5分</button>
           </div>
+          <div class="tl-note" id="tlIdleNote">※ 引継ぎ中はアイドル（燃費 220ℓ／時間）で燃料を計算</div>
         </div>
       </div>
+      <div class="tl-c tl-c-fuel"><div class="tl-cl">燃料（飛行可能時間）</div><div id="fuelTl"></div></div>
       <div class="tl-bar-wrap"><div class="tl-bar" id="tlBar"></div><div class="tl-axis" id="tlAxis"></div></div>
       <div class="tl-sum" id="tlSum"></div>
       <div class="tl-note" id="tlNote"></div>
@@ -475,5 +490,6 @@
 <script src="config.js" charset="UTF-8"></script>
 <script src="share-css.js" charset="UTF-8"></script>
 <script src="app.js" charset="UTF-8"></script>
+<script>if (!window.__briefing) { var lw = document.getElementById("loadWarn"); if (lw) lw.style.setProperty("display", "block", "important"); }</script>
 </body>
 </html>

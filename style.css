@@ -675,3 +675,50 @@ body.share-view main.share-main{padding:20px 28px 40px;max-width:1800px;margin:0
 .wx-crit-r{background:#ff3b30}.wx-crit-o{background:#d97a00}
 .wx-tbl tr.warn,.wx-tbl tr.bad,.wx-hist td.warn,.wx-hist td.bad{font-size:inherit}
 .wx-tbl tr.warn td,.wx-tbl tr.warn th{background:rgba(255,159,10,.10)}
+
+/* 燃料設定（入力画面：出発地・帰投先の下／タイムラインの中） */
+.input-panel>.sec-wp{grid-row:span 2}
+.input-panel>.sec-fuel{grid-column:1}
+@media (max-width:1000px){.input-panel>.sec-wp{grid-row:auto}}
+.sec-fuel{border-color:rgba(48,209,88,.55);border-left-color:#30d158;background:rgba(48,209,88,.09)}
+.sec-fuel>label{color:#86efa0}
+.badge.green{background:#30d158;color:#04210d}
+.fuel-ctl{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 16px}
+.fuel-ctl .f-item{display:flex;flex-direction:column;gap:4px;font-size:.9rem;font-weight:800;color:var(--muted)}
+.fuel-ctl .f-l{white-space:nowrap}
+.fuel-ctl input[type=number]{width:110px;font-family:var(--mono);font-size:1.3rem;font-weight:800;padding:6px 10px;border-radius:8px;
+  border:2px solid #30d158;background:var(--field);color:var(--field-text)}
+.fuel-ctl input.ng{border-color:#ff3b30;box-shadow:0 0 0 3px rgba(255,59,48,.4)}
+.fuel-ctl select{font-size:1.15rem;font-weight:800;padding:7px 8px;border-radius:8px;border:2px solid #30d158;background:var(--field);color:var(--field-text)}
+.fuel-ctl .f-per{font-size:.85rem;color:var(--text);font-weight:700;margin-left:4px}
+.fuel-ctl .f-res{flex:1 1 260px;font-size:1rem;color:var(--text);padding-bottom:8px}
+.fuel-ctl .f-res b{font-size:1.35rem;color:#86efa0;font-family:var(--mono)}
+.fuel-ctl .f-res .bad{color:#ff6a60;font-weight:800}
+.fuel-ctl .f-reset{margin-bottom:6px}
+.tl-c-fuel{border-left:6px solid #30d158;margin-bottom:14px}
+@media print{.fuel-ctl input,.fuel-ctl select{border:1px solid #888;background:#fff;color:#000}.fuel-ctl .f-reset{display:none}}
+.fuel-ctl .f-row{display:flex;align-items:center;gap:6px}
+.fuel-ctl .f-per{white-space:nowrap}
+#loadWarn{display:none!important}
+/* 予備燃料（燃料限界の先）：灰色の斜線。燃料限界を超過したときも重ねて表示 */
+.tl-seg.rsv{position:absolute;top:0;background:repeating-linear-gradient(45deg,rgba(160,175,190,.45) 0 8px,rgba(160,175,190,.22) 8px 16px);color:#e6edf3;
+  border-left:3px dashed #30d158;box-sizing:border-box;text-shadow:0 1px 2px #000}
+.tl-tick.rsv{color:#9fb0c2}
+.tl-seg.rsv.ov{top:auto;bottom:0;height:9px;border-left:none;background:repeating-linear-gradient(45deg,#c9d3dd 0 6px,#5d6f83 6px 12px)}
+/* 残飛行時間（燃料限界まで／予備を含めて） */
+.tl-rem{display:flex;flex-wrap:wrap;align-items:center;gap:8px 22px;margin-top:10px;padding:10px 14px;border-radius:10px;border:2px solid #30d158;background:rgba(48,209,88,.10)}
+.tl-rem.warn{border-color:#ff9f0a;background:rgba(255,159,10,.14)}
+.tl-rem.bad{border-color:#ff3b30;background:rgba(255,59,48,.16)}
+.tl-rem-h{font-weight:900;font-size:1.05rem;color:var(--text)}
+.tl-rem-v{display:flex;align-items:baseline;gap:8px}
+.tl-rem-l{font-size:.95rem;color:var(--muted);font-weight:700}
+.tl-rem-v b{font-family:var(--mono);font-size:2rem;font-weight:900;line-height:1}
+.tl-rem-v b.ok{color:#5df08a}.tl-rem-v b.warn{color:#ffb340}.tl-rem-v b.bad{color:#ff5a4f}
+.tl-rem-msg{flex:1 1 100%;font-weight:800;font-size:1.02rem}
+.tl-rem.ok .tl-rem-msg{color:#86efa0}.tl-rem.warn .tl-rem-msg{color:#ffc266}.tl-rem.bad .tl-rem-msg{color:#ff8a82}
+.tl-rem-msg b{font-family:var(--mono);font-size:1.15rem}
+.tl-rem-msg .fuel-add{margin-left:8px}
+@media print{.tl-rem{background:#fff}}
+/* 引継ぎ中アイドルの注釈 */
+.tl-note{margin-top:6px;font-size:.78rem;font-weight:700;color:#2a2300;opacity:.9}
+.tl-idle{font-size:.8rem;color:var(--muted);margin-left:4px}
