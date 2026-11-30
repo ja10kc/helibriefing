@@ -30,6 +30,7 @@ window.APP_CONFIG = {
 
   /* ---------- 飛行計画の参考値 ---------- */
   cruiseSpeedKt: 110,        // 巡航速度 [kt]（所要時間の目安計算に使用）
+  cruiseAltFt: 1500,         // 巡航高度の初期値 [ft、平均海面上]（1,000〜3,000ft・500ft ごと）。この高度の風で所要時間を計算
   /* 離着陸に伴う時間（巡航時間へ加算）。
    *  出発地で離陸 → 救助現場はホイスト救助（着陸・離陸なし）→ 病院で着陸 → 引継ぎ後 病院で離陸 → 帰投先で着陸
    *  （搬送先未定のときは 出発地で離陸 → 帰投先で着陸）
@@ -80,17 +81,23 @@ window.APP_CONFIG = {
    *  wxCriteria：判定基準（赤・橙）。視程 visM は m、雲高 ceilingFt は ft（これ未満で該当）、
    *              平均風速 windKt・瞬間風速 gustKt は kt（これ以上で該当）。
    *    赤：視程5,000m未満・雲高1,000ft未満（航空法施行規則第5条：管制圏内の飛行場での離着陸の有視界気象状態）、
-   *        雷電・積乱雲・着氷・霧など、平均風速30kt／瞬間35kt以上
+   *        雷電・積乱雲・着氷・霧など、平均風速30kt／瞬間35kt以上（エンジン始動不可）、気温0℃以下（凍結のおそれ）
    *    橙：視程8,000m未満・雲高1,500ft未満、平均風速20kt／瞬間25kt以上、降水・もや等、
    *        lowCloudFt   500ft未満の雲（FEW・SCT を含むすべての雲層）
    *        gustSpreadKt 瞬間風速と平均風速の差 15kt以上（突風性）
    *        spreadC      気温と露点の差 2℃以下（霧・低い雲のおそれ）
-   *        freezingC    気温 0℃以下（着氷のおそれ。TAFは予想最低気温）
    *    ※風の基準は運用上の目安
    */
   wxCriteria: {
-    red:    { visM: 5000, ceilingFt: 1000, windKt: 30, gustKt: 35 },
-    orange: { visM: 8000, ceilingFt: 1500, windKt: 20, gustKt: 25, lowCloudFt: 500, gustSpreadKt: 15, spreadC: 2, freezingC: 0 },
+    red:    { visM: 5000, ceilingFt: 1000, windKt: 30, gustKt: 35, freezingC: 0 },
+    orange: { visM: 8000, ceilingFt: 1500, windKt: 20, gustKt: 25, lowCloudFt: 500, gustSpreadKt: 15, spreadC: 2 },
+    // 運用制限（フライトルール「気象等による各種飛行制限」。突風成分＝最大瞬間風速−平均風速）
+    //   ホイスト不可：風速 hoistWindKt 超 または 突風成分 gustCompKt 超 (エ)
+    //   スリング不可：風速 slingWindKt 超 または 突風成分 gustCompKt 超 (オ)
+    //   部外者搭乗不可：視程 paxVisM 未満 または 雲高 paxCeilingFt 未満 または 風速 paxWindKt 超 (カ)
+    //   病院HP離着陸不可：突風成分 gustCompKt 超 (キ)
+    //   エンジン始動不可：瞬間 red.gustKt 以上 (イ)
+    limits: { hoistWindKt: 30, slingWindKt: 25, gustCompKt: 10, paxVisM: 5000, paxCeilingFt: 1500, paxWindKt: 25 },
   },
 
   /* ---------- iPadアプリ連携（QRコード） ----------
@@ -101,6 +108,20 @@ window.APP_CONFIG = {
    */
   ipadAppUrl: "https://ja10kc.github.io/rescue-nav/",   // ナビアプリ（救助現場までのルートを渡す）
   briefAppUrl: "https://ja10kc.github.io/helibriefing/", // iPadのブリーフィングアプリ（すべての情報を渡す）
+
+  /* ---------- 送受信（📡 Firebase） ----------
+   *  PCの「📡 ナビへ送信」で、救助現場・搬送先・経由地などをナビアプリと
+   *  iPadのブリーフィングアプリへインターネット経由で送り、受信を確認します。
+   *  Firebase のコンソールで「プロジェクトの設定」→「マイアプリ（ウェブ）」に出る
+   *  apiKey と、Realtime Database の URL を "" の中に入れてください（設定手順書を参照）。
+   *  ※ナビアプリにも同じ値を設定してください。
+   */
+  firebase: {
+    apiKey: "AIzaSyDRD5RbFrTJ6QBzJzJaIfnC8HjPiZCro8k",
+    databaseURL: "https://kitakyushu-heli-briefing-default-rtdb.asia-southeast1.firebasedatabase.app"        // 例 "https://○○○-default-rtdb.asia-southeast1.firebasedatabase.app"
+  },
+  cloudTtlMin: 60,         // 送信の有効時間（分）。送信ボタンを押してからこの時間を過ぎると削除し、受信の案内も出さない
+  cloudAckAlertSec: 60,    // 送信からこの秒数たってもナビアプリの受信がなければ警報（赤・警報音）
 
   /* ---------- 隊員への共有（📧 隊員へ共有） ----------
    *  ボタンを押すと共有用ファイル（HTML 1つ）を保存し、宛先・件名・本文入りのメール作成画面を開きます。
