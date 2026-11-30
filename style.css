@@ -722,3 +722,85 @@ body.share-view main.share-main{padding:20px 28px 40px;max-width:1800px;margin:0
 /* 引継ぎ中アイドルの注釈 */
 .tl-note{margin-top:6px;font-size:.78rem;font-weight:700;color:#2a2300;opacity:.9}
 .tl-idle{font-size:.8rem;color:var(--muted);margin-left:4px}
+/* 風マップの操作（ルート図） */
+.wm-box{display:inline-flex;align-items:center;gap:6px;background:rgba(6,9,13,.85);border:2px solid var(--line);border-radius:8px;padding:3px 8px}
+.wm-box input[type=range]{width:120px;accent-color:#ff9f0a}
+.wm-box b{font-family:var(--mono);font-size:1rem;min-width:64px;text-align:right;color:#fff}
+.wm-box select{font-size:.9rem;padding:3px 4px;border-radius:6px}
+.wm-box .mbtn{padding:2px 8px;min-width:0}
+html.touch .wm-box input[type=range]{width:160px}
+.wx-windwin{border-color:#ff9f0a;color:#ffc266}
+/* 巡航高度（ツールバー・タイムライン） */
+.alt-ctl{display:inline-flex;align-items:center;gap:6px;background:#0e141b;border:2px solid #64d2ff;border-radius:10px;padding:3px 8px}
+.alt-ctl .alt-l{font-weight:800;font-size:.9rem;color:#9fdcff}
+.alt-ctl .alt-v{font-family:var(--mono);font-size:1.25rem;min-width:82px;text-align:center;color:#fff}
+.alt-ctl .alt-btn{padding:3px 10px;min-width:0}
+.alt-ctl .alt-btn:disabled{opacity:.35;cursor:default}
+.tl-c-alt{border-left:6px solid #64d2ff;margin-bottom:14px}
+.tl-c-alt .alt-ctl .alt-v{font-size:1.5rem}
+.tl-c-alt .alt-note{color:var(--muted)}
+.ete-wind{color:#9fdcff}.ete-wind b{font-family:var(--mono);font-size:1.05rem;color:#fff}
+.wm-l{font-size:.85rem;font-weight:800;color:#9fdcff}
+.ete-wind .nw{display:inline-block;white-space:nowrap;margin-right:.7em}
+/* 場外離着陸場 */
+.land-box{max-width:720px;width:94vw;max-height:90vh;display:flex;flex-direction:column}
+.land-body{padding:14px 18px;overflow:auto;flex:1}
+.ld-now{font-weight:800;margin-bottom:10px}
+.ld-pick{display:inline-block;cursor:pointer;margin-bottom:12px}
+.ld-file{font-weight:800;margin-bottom:6px}
+.ld-total{font-size:1.1rem;margin-bottom:6px}.ld-total b{font-size:1.4rem;font-family:var(--mono)}
+.ld-kinds{display:flex;flex-wrap:wrap;gap:14px;margin:6px 0 10px}.ld-kinds i{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.ld-tbl{border-collapse:collapse;margin-bottom:10px}.ld-tbl th,.ld-tbl td{border:1px solid var(--line);padding:3px 12px;text-align:left}.ld-tbl td:last-child{text-align:right;font-family:var(--mono)}
+.ld-errh{color:#ff8a82;font-weight:800;margin-top:6px}.ld-err{margin:4px 0 0 1.2em;padding:0;color:#ffb3ad;font-size:.9rem;max-height:220px;overflow:auto}
+.ld-legend{margin-top:12px;font-size:.85rem;color:var(--muted)}
+.land-chk #pkLandN{font-size:.8rem;color:var(--muted);margin-left:2px}
+.dest-tag.land{background:transparent;border:1.5px solid}
+.pk-landnote{font-size:.85rem;color:#ffd479;margin-top:2px;font-weight:700}
+.dep-name-wrap{flex:1}.dep-name-wrap input{width:100%}
+.ld-how{font-size:.88rem;color:var(--muted);margin-bottom:10px;line-height:1.6}
+.land-imp-btn{font-size:1rem;padding:8px 14px;background:#163a22;border:2px solid #30d158;color:#d9ffe4;font-weight:800}
+@media (max-width:900px){.land-imp-btn{font-size:.9rem;padding:6px 10px}}
+@media print{.land-imp-btn{display:none}}
+.ld-steps{display:flex;flex-direction:column;gap:10px;margin:4px 0 14px}
+.ld-step{background:#0e141b;border:1px solid var(--line);border-radius:10px;padding:10px 12px;line-height:1.6}
+.ld-step>b{display:inline-block;width:1.6em;color:#86efa0;font-size:1.1rem}
+.ld-step .btn{margin:6px 0 2px 1.6em;display:inline-block}
+.ld-note{font-size:.84rem;color:var(--muted);margin-left:1.6em}
+.ld-tmpl{border-color:#30d158;color:#86efa0}
+/* 運用制限タグ（フライトルール） */
+.wx-limits{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:0 0 8px;padding:6px 10px;border:2px dashed #ff9f0a;border-radius:6px;background:rgba(255,159,10,.08)}
+.wx-lim-h{font-weight:900;color:#ffc266;margin-right:4px}
+.wx-ltag{display:inline-block;border-radius:5px;padding:1px 8px;font-weight:900;font-size:.92rem;color:#fff;margin:1px 4px 1px 0;white-space:nowrap}
+.wx-ltag.o{background:#d97a00}.wx-ltag.r{background:#ff3b30}
+.wx-ltag small{font-weight:700;font-size:.78rem;margin-left:2px;opacity:.95}
+.wx-ltag.sm{font-size:.76rem;padding:0 5px}
+.wx-tag-row{margin-top:3px}
+.wx-hist td.lim{white-space:normal;max-width:260px}
+.wx-crit .wx-ltag{font-size:.75rem;padding:0 5px;margin-left:6px}
+/* 設定をUSBに保存 */
+.ud-btn{font-size:1rem;padding:8px 14px;background:#2a2340;border:2px solid #bf5af2;color:#f0dcff;font-weight:800;position:relative}
+.ud-btn.dirty::after{content:"●";position:absolute;top:-8px;right:-6px;color:#ff9f0a;font-size:1.2rem;text-shadow:0 0 3px #000}
+@media (max-width:900px){.ud-btn{font-size:.9rem;padding:6px 10px}}
+@media print{.ud-btn{display:none}}
+.ud-box{max-width:780px;width:94vw;max-height:92vh;display:flex;flex-direction:column}
+.ud-body{padding:14px 18px;overflow:auto;flex:1;line-height:1.6}
+.ud-tbl{border-collapse:collapse;width:100%;margin-bottom:10px}
+.ud-tbl th,.ud-tbl td{border:1px solid var(--line);padding:5px 10px;text-align:left;vertical-align:top}
+.ud-tbl th{width:13em;color:var(--muted);font-weight:700;white-space:nowrap}
+.ud-btns{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0 12px}
+.ud-save{font-size:1.1rem;padding:10px 22px}
+.ud-msg .ud-ok{border:1px solid #30d158;background:rgba(48,209,88,.12);color:#9ff0b4;border-radius:8px;padding:8px 12px;margin:6px 0;font-weight:700}
+.ud-err{border:1px solid #ff3b30;background:rgba(255,59,48,.14);color:#ffb3ad;border-radius:8px;padding:8px 12px;margin:6px 0;font-weight:700}
+.ud-h{font-weight:900;font-size:1.05rem;margin:14px 0 6px;color:#e1b8ff}
+.ud-how{margin:0 0 6px 1.3em;padding:0}.ud-how li{margin-bottom:6px}
+.ud-note{font-size:.86rem;color:var(--muted);margin:6px 0}
+.ud-dot{color:#ff9f0a;font-weight:900}
+.ok-t{color:#5df08a;font-weight:700}
+/* 右上のボタンが増えたので、狭い画面では詰める（タイトル・時計を折り返さない） */
+.top-right .btn,.clock{white-space:nowrap}
+.brand h1{white-space:nowrap}
+@media (max-width:1500px){.top-right{gap:8px}.app-qr-btn,.ud-btn,.land-imp-btn,.btn.cloud-chip{font-size:.88rem;padding:6px 10px}.clock{font-size:1.5rem}}
+@media (max-width:1400px){.top .sub{font-size:.8rem}.top h1{font-size:1.35rem}.clock{font-size:1.25rem}}
+/* 送受信（📡 Firebase） */
+.btn.send{background:#0f3a4a;border-color:var(--cyan);color:#fff}
+.btn.cloud-chip{padding:8px 14px;white-space:nowrap;background:var(--panel2)}

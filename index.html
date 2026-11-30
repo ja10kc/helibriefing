@@ -34,6 +34,9 @@
   </div>
   <div class="top-right">
     <button type="button" class="btn app-qr-btn pc-only" id="appQrBtn" title="iPadで読み込むアプリのQRコードを表示">📱 iPadアプリQR</button>
+    <button type="button" class="btn ud-btn pc-only" id="udBtn" title="登録地点・設定を、いま開いているソフトのフォルダ（USB・デスクトップなど）に保存">💾 設定を保存</button>
+    <button type="button" class="btn land-imp-btn" id="landImportBtn" title="場外離着陸場の一覧表（Excel）を読み込む・入力用テンプレートをダウンロード">📥 場外一覧を読み込む</button>
+    <button type="button" class="btn cloud-chip" id="cloudChip">📡</button>
     <div class="clock" id="clock">--:--:--</div>
   </div>
 </header>
@@ -85,7 +88,8 @@
       <label for="depSelect"><span class="badge blue">出発</span> ⓪ 出発地・帰投先 <small>（通常は拠点のまま。別の場所から出発する場合だけ変更）</small></label>
       <div class="row">
         <select id="depSelect" title="出発地"></select>
-        <input id="depName" type="text" autocomplete="off" placeholder="出発地の名称（例：〇〇場外離着陸場）">
+        <span class="dest-search dep-name-wrap"><input id="depName" type="text" autocomplete="off" spellcheck="false" placeholder="🔍 出発地の名称（入力で検索：場外離着陸場・登録地点・地名）">
+          <span class="dest-results hidden" id="depResults" role="listbox"></span></span>
       </div>
       <div class="row dep-custom hidden" id="depCustom" style="margin-top:8px">
         <input id="depInput" type="text" autocomplete="off" spellcheck="false" placeholder="出発地の座標（DD / DMS どちらでも）">
@@ -140,7 +144,9 @@
       <button type="button" class="btn kml" id="kmlBtn">🌏 Google Earth Pro 用 KML をダウンロード</button>
       <button type="button" class="btn ghost pc-only" id="kmlHelpBtn" title="ダウンロード後に Google Earth Pro を自動で開く設定">❓ 自動で開く設定</button>
       <button type="button" class="btn ghost" id="kmlSimpleBtn" title="地点と地表ルートのみの軽量版">KML 簡易版</button>
+      <span class="alt-tb" id="altTb" title="巡航高度：この高度の風（気象庁MSM）で各区間の所要時間を計算"></span>
       <button type="button" class="btn kml pc-only" id="aprBtn" title="救助現場の手前1NMから現場上空200ftまでのアプローチを Google Earth Pro で再生するKML">🎬 アプローチ動画</button>
+      <button type="button" class="btn send pc-only" id="cloudSendBtn" title="ナビアプリ・iPadのブリーフィングアプリへインターネット経由で送信し、受信を確認する">📡 ナビへ送信</button>
       <button type="button" class="btn ipad" id="ipadQrBtn" title="救助現場までのルート（経由地・順番）をiPadアプリへ渡すQRコード">📱 iPad連携QR</button>
       <a class="btn ghost" id="geWebBtn" target="_blank" rel="noopener">🌐 ブラウザ版 Google Earth で現場を開く</a>
       <button type="button" class="btn ghost pc-only" id="mailToBtn" title="共有メールの配信先（隊員のメールアドレス）を追加・削除・編集">✉ 配信先</button>
@@ -187,7 +193,8 @@
     <!-- 気象 -->
     <div class="card wx" id="wxCard">
       <div class="card-head">気象　METAR / TAF（救助現場に近い空港・日本語訳）
-        <button type="button" class="btn mini" id="wxReload" style="margin-left:auto">↻ 最新に更新</button></div>
+        <button type="button" class="btn mini wx-windwin" id="wxWindWin" style="margin-left:auto" title="経路周辺の風を任意の高度で表示（別ウィンドウ）">🌬 風マップ（別ウィンドウ）</button>
+        <button type="button" class="btn mini" id="wxReload">↻ 最新に更新</button></div>
       <div class="wx-tabs" id="wxTabs"></div>
       <div id="wxBody"></div>
       <div class="wx-note">データ：MET Norway（api.met.no、CC BY 4.0）。日本語訳は自動変換による参考訳です。原文（上段の英文）を正とし、
@@ -233,6 +240,8 @@
           <div class="tl-note" id="tlIdleNote">※ 引継ぎ中はアイドル（燃費 220ℓ／時間）で燃料を計算</div>
         </div>
       </div>
+      <div class="tl-c tl-c-alt"><div class="tl-cl">巡航高度（この高度の風で所要時間を計算）</div><div id="altTl"></div>
+        <div class="tl-note alt-note">※ 救助活動時間は無風で計算（風の影響は全行程の時間・残飛行時間に表示）</div></div>
       <div class="tl-c tl-c-fuel"><div class="tl-cl">燃料（飛行可能時間）</div><div id="fuelTl"></div></div>
       <div class="tl-bar-wrap"><div class="tl-bar" id="tlBar"></div><div class="tl-axis" id="tlAxis"></div></div>
       <div class="tl-sum" id="tlSum"></div>
@@ -255,6 +264,14 @@
           <div class="map-ctrl">
             <select id="mapLayer" title="背景地図"></select>
             <label class="map-chk"><input type="checkbox" id="mapHill"> 陰影起伏</label>
+            <label class="map-chk wind-chk"><input type="checkbox" id="mapWind"> 風</label>
+            <span class="wm-box" id="mapWindBox" title="風の高度＝巡航高度（平均海面上）と予報時刻（気象庁MSM）">
+              <span class="wm-l">巡航高度</span>
+              <button type="button" class="mbtn" id="mapWindDn" title="500ft 下げる">▼</button>
+              <button type="button" class="mbtn" id="mapWindUp" title="500ft 上げる">▲</button>
+              <b id="mapWindFtV">2,000ft</b>
+              <select id="mapWindT" title="予報時刻（気象庁MSM）"></select>
+            </span>
             <button type="button" class="mbtn" id="mapZin" title="拡大">＋</button>
             <button type="button" class="mbtn" id="mapZout" title="縮小">－</button>
             <button type="button" class="mbtn wide" id="mapFit" title="全地点を表示">全体</button>
@@ -318,6 +335,7 @@
       <div class="map-ctrl">
         <select id="pkLayer" title="背景地図"></select>
         <label class="map-chk"><input type="checkbox" id="pkHill"> 陰影起伏</label>
+        <label class="map-chk land-chk" title="場外離着陸場を表示（赤＝飛行場・ヘリポート／青＝病院関係／緑＝その他）"><input type="checkbox" id="pkLand"> 🛬 場外離着陸場<span id="pkLandN"></span></label>
         <button type="button" class="mbtn" id="pkZin" title="拡大">＋</button>
         <button type="button" class="mbtn" id="pkZout" title="縮小">－</button>
         <span class="map-zoom" id="pkZoom"></span>
@@ -485,10 +503,82 @@
   </div>
 </div>
 
+<div id="landDlg" class="picker hidden" role="dialog" aria-modal="true">
+  <div class="qr-box land-box">
+    <div class="picker-head">
+      <span class="picker-title">🛬 場外離着陸場の一覧表を読み込む</span>
+      <span class="picker-help">地図で指定する画面の「🛬 場外離着陸場」で表示されます</span>
+      <button type="button" class="btn ghost" id="ldClose" title="閉じる">✕</button>
+    </div>
+    <div class="land-body">
+      <div class="ld-now" id="ldNow"></div>
+      <div class="ld-steps">
+        <div class="ld-step"><b>①</b> 入力用テンプレートに記入する（初めての方・新しく作るとき）
+          <button type="button" class="btn ld-tmpl" id="ldTemplate" title="記入方法のシート付きの Excel をダウンロード">📄 入力用テンプレートをダウンロード</button>
+          <div class="ld-note">「記入方法」シートに書き方があります。1シート＝1県（シートは増やせます）。必須は 名称・緯度・経度</div></div>
+        <div class="ld-step"><b>②</b> 記入したファイル（.xlsx）をこのソフトのフォルダ（index.html と同じ場所）に置く</div>
+        <div class="ld-step"><b>③</b> ファイルを選んで、件数・エラーを確認して「✔ 入れ替える」
+          <label class="btn primary ld-pick">📂 Excel ファイルを選ぶ<input type="file" id="ldFile" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden></label>
+          <div class="ld-note">読み込んだ一覧はこの端末に保存されます（PC・iPad ごとに1回）。ファイルを更新したら選び直してください</div></div>
+      </div>
+      <div class="ld-result" id="ldResult"></div>
+      <div class="ld-legend">色：<span style="color:#ff6b61">■ 飛行場・ヘリポート</span>　<span style="color:#4da3ff">■ 病院関係</span>　<span style="color:#5ee07f">■ その他</span>（名称から判断）</div>
+    </div>
+    <div class="picker-foot">
+      <button type="button" class="btn ghost" id="ldUndo" title="入れ替える前の一覧に戻す">↶ 前の一覧に戻す</button>
+      <span style="flex:1"></span>
+      <button type="button" class="btn primary" id="ldApply" disabled>✔ 入れ替える</button>
+    </div>
+  </div>
+</div>
+
+<div id="udDlg" class="picker hidden" role="dialog" aria-modal="true">
+  <div class="qr-box ud-box">
+    <div class="picker-head">
+      <span class="picker-title">💾 登録地点・設定をソフトのフォルダに保存</span>
+      <span class="picker-help">いま開いているソフトのフォルダ（USB でもデスクトップにコピーしたフォルダでも）に保存します</span>
+      <button type="button" class="btn ghost" id="udClose" title="閉じる">✕</button>
+    </div>
+    <div class="ud-body">
+      <table class="ud-tbl" id="udState"></table>
+      <div class="ud-msg" id="udMsg"></div>
+      <div class="ud-btns">
+        <button type="button" class="btn primary ud-save" id="udSave">💾 このフォルダに保存</button>
+        <button type="button" class="btn" id="udPick">📁 保存先を選び直して保存</button>
+      </div>
+      <div class="ud-err hidden" id="udNoApi">このブラウザはフォルダへの直接保存に対応していません。Windows の Chrome または Edge で開くか、下の「ファイルで書き出す」を使ってください。</div>
+
+      <div class="ud-h">使い方</div>
+      <ol class="ud-how">
+        <li>登録地点・場外離着陸場・燃料などを変えたら、右上の <b>「💾 設定を保存」</b>（変更があるときは <span class="ud-dot">●</span> が付きます）→ <b>「💾 このフォルダに保存」</b>を押します。</li>
+        <li><b>初めて保存するとき</b>（または USB を差し替えて保存先が見つからないとき）は、フォルダを選ぶ画面が出ます。
+          <b>いま開いているこのソフトのフォルダ</b>（USB から開いたなら USB の中、デスクトップから開いたならデスクトップのフォルダ。index.html・app.js・config.js がある所）を開いて<b>「フォルダーの選択」</b>を押し、
+          続けて出る確認で<b>「ファイルの編集を許可」</b>（または「変更を保存」）を押します。</li>
+        <li>ブラウザを開き直したあとに保存すると、<b>「このサイトに … の編集を許可しますか？」</b>と1回聞かれます。<b>「許可する」</b>を押してください。</li>
+        <li>保存すると、ソフトのフォルダに <b>userdata.js</b> ができます（上書き保存）。<b>別のPCでは、このUSBのソフトを開くだけで自動で読み込まれます。</b></li>
+        <li><b>デスクトップにコピーして使ったとき</b>：保存はデスクトップのフォルダに入ります。USB にも残したいときは、デスクトップのフォルダの <b>userdata.js</b> を USB のソフトのフォルダへコピー（上書き）してください。違うフォルダを選ぶと注意が出ます。</li>
+      </ol>
+      <div class="ud-note">
+        ・保存しないと、変更はそのPCのブラウザにしか残りません（右上のボタンに <span class="ud-dot">●</span> が付いたままになります）。<br>
+        ・USB の userdata.js が、このPCで最後に保存・読み込みした内容より新しいときは、起動時に自動で読み込みます。<br>
+        ・userdata.js は手で編集しないでください。config.js（共通の登録地点・拠点・速度など）は今までどおり手で編集します。<br>
+        ・iPad版は USB を使わないため、この機能はありません。
+      </div>
+
+      <div class="ud-h">保存する内容</div>
+      <table class="ud-tbl" id="udItems"></table>
+      <div class="ud-note">予備：直接保存できないときは <button type="button" class="btn mini" id="udDl">⬇ ファイルで書き出す</button>
+        →「ダウンロード」フォルダの userdata.js を USB のソフトのフォルダへ移して上書きしてください。</div>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast"></div>
 
 <script src="config.js" charset="UTF-8"></script>
+<script src="userdata.js" charset="UTF-8" onerror="void 0"></script>
 <script src="share-css.js" charset="UTF-8"></script>
+<script src="hbcloud.js" charset="UTF-8"></script>
 <script src="app.js" charset="UTF-8"></script>
 <script>if (!window.__briefing) { var lw = document.getElementById("loadWarn"); if (lw) lw.style.setProperty("display", "block", "important"); }</script>
 </body>

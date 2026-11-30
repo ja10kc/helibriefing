@@ -5,6 +5,42 @@
 (function () {
   "use strict";
 
+  /* ---------- USB（ソフトのフォルダ）の userdata.js と同期 ----------
+   *  登録地点・場外離着陸場・配信先・燃料・巡航高度などの設定は、ブラウザに保存しつつ、
+   *  「💾 設定を保存」でソフトのフォルダの userdata.js にも保存する（Windows の Chrome・Edge）。
+   *  起動時：userdata.js の保存日時が、このブラウザで最後に保存・読み込みした日時より新しければ、その内容をブラウザに読み込む
+   *  （USB を別のPCに差し替えても、同じ登録地点・設定で使える）。ここはほかの処理より先に実行すること。 */
+  const UD_KEYS = ["heliBriefing.regPoints.v1", "heliBriefing.landing.v1", "heliBriefing.landing.prev.v1", "heliBriefing.landing.show.v1",
+    "heliBriefing.shareMailTo.v1", "heliBriefing.fuel.v1", "heliBriefing.cruiseAlt.v1", "heliBriefing.approach.v1",
+    "heliBriefing.windmap.v1", "heliBriefing.windwin.v1", "hbCloud.lastEmail", "hbCloud.device.v1"];   // 送受信はメールアドレスと端末名だけ（パスワード・ログイン状態は保存しない）
+  const UD_SYNC = "heliBriefing._syncAt", UD_DIRTY = "heliBriefing._dirty";
+  const UD_FILE = window.HB_USERDATA && window.HB_USERDATA.data ? window.HB_USERDATA : null;
+  let udAppliedAt = "";
+  try {
+    if (UD_FILE && String(UD_FILE.savedAt || "") > (localStorage.getItem(UD_SYNC) || "")) {
+      UD_KEYS.forEach((k) => {
+        const v = UD_FILE.data[k];
+        if (typeof v === "string") localStorage.setItem(k, v); else localStorage.removeItem(k);
+      });
+      localStorage.setItem(UD_SYNC, String(UD_FILE.savedAt));
+      localStorage.setItem(UD_DIRTY, "0");
+      udAppliedAt = String(UD_FILE.savedAt);
+    }
+    // 以後、設定が変わったら「未保存の変更あり」にする
+    const isUd = (s, k) => s === window.localStorage && UD_KEYS.indexOf(k) >= 0;
+    const _set = Storage.prototype.setItem, _rm = Storage.prototype.removeItem;
+    Storage.prototype.setItem = function (k, v) {
+      const changed = isUd(this, k) && this.getItem(k) !== String(v);
+      _set.call(this, k, v);
+      if (changed) { _set.call(this, UD_DIRTY, "1"); if (window.__udDirtyHook) window.__udDirtyHook(); }
+    };
+    Storage.prototype.removeItem = function (k) {
+      const changed = isUd(this, k) && this.getItem(k) !== null;
+      _rm.call(this, k);
+      if (changed) { _set.call(this, UD_DIRTY, "1"); if (window.__udDirtyHook) window.__udDirtyHook(); }
+    };
+  } catch (e) { /* ブラウザの保存が使えない環境 */ }
+
   // タッチ画面（iPad 等）の判定：ボタン等を指で押しやすい大きさにする
   if (navigator.maxTouchPoints > 0 || "ontouchstart" in window || matchMedia("(pointer: coarse)").matches) document.documentElement.classList.add("touch");
 
@@ -226,6 +262,16 @@
     if (typeof updateHints === "function") updateHints();
   }
   $("depSelect").addEventListener("change", () => { updateDep(); if ($("depSelect").value === "custom") focusPC($("depInput")); });
+  // 出発地の名称検索（場外離着陸場・登録地点・国土地理院の地名）。選ぶと座標も入る
+  setTimeout(() => {
+    if (!$("depResults")) return;
+    makePlaceSearch({
+      input: $("depName"), box: $("depResults"), localLabel: "場外離着陸場・登録地点",
+      local: (nq) => landSearch(nq).concat(regAll().map((w) => Object.assign({ src: "preset", tag: regTag(w) }, w))
+        .filter((w) => normJ(w.name + " " + (w.kana || "")).includes(nq))),
+      onPick: (it) => { $("depInput").value = coordText(it.lat, it.lon); updateDep(); }
+    });
+  }, 0);
   $("depInput").addEventListener("input", updateDep);
   $("depName").addEventListener("input", updateDep);
   document.querySelectorAll('input[name="retMode"]').forEach((r) => r.addEventListener("change", updateDep));
@@ -385,6 +431,242 @@
       .concat(regLocal().map((w, i) => Object.assign({}, w, { shared: false, key: "l" + i })));
   }
   const regTag = (w) => w.shared ? '<span class="dest-tag dp">登録地点</span>' : '<span class="dest-tag reg-l">この端末</span>';
+  /* ---------- 場外離着陸場（Excel の一覧表を取り込み）----------
+   *  ・「山岳救助ナビ」と同じ入力用テンプレート（.xlsx）をそのまま読む。外部ライブラリなし（zip は DecompressionStream で展開）
+   *  ・「記入方法」以外の全シートを読む（1シート＝1県。シート名を所属として表示）。シートは増やしてよい
+   *  ・見出し（1行目）の「名称」「緯度」「経度」（または「座標」）で列を判断。「番号」「種別」「備考」は任意
+   *  ・端末ごとに読み込み、そのブラウザに保存。「入れ替える」前の一覧は「前の一覧に戻す」で戻せる
+   *  ・色は名称だけで判断：飛行場・ヘリポート＝赤、病院関係＝青、その他＝緑（病院のヘリポートは病院関係＝青）
+   *  ・地図指定画面の「🛬 場外離着陸場」ボタンで表示。出発地・搬送先・経由地の名称検索の候補にも入る。ルート図には出さない */
+  const LAND_KEY = "heliBriefing.landing.v1", LAND_PREV = "heliBriefing.landing.prev.v1", LAND_SHOW = "heliBriefing.landing.show.v1";
+  const LAND_KIND = {
+    air: { color: "#ff3b30", label: "飛行場・ヘリポート" },
+    med: { color: "#0a84ff", label: "病院関係" },
+    etc: { color: "#30d158", label: "その他" }
+  };
+  function landKind(name) {
+    const n = String(name || "");
+    if (/病院|医療|医院|クリニック|診療所|救命|メディカル|医科|医大|医師会|日赤|赤十字/.test(n)) return "med";
+    if (/空港|飛行場|ヘリポート|ヘリパッド|エアポート|ヘリ基地|航空基地/.test(n)) return "air";
+    return "etc";
+  }
+  function landLoad(key) {
+    try { const o = JSON.parse(localStorage.getItem(key || LAND_KEY) || "null"); return o && Array.isArray(o.items) ? o : null; } catch (e) { return null; }
+  }
+  let landData = landLoad();
+  let landShow = (() => { try { return localStorage.getItem(LAND_SHOW) === "1"; } catch (e) { return false; } })();
+  function landItems() {
+    return landData ? landData.items.map((w, i) => Object.assign({}, w, { landing: true, shared: true, key: "L" + i, kind: landKind(w.name) })) : [];
+  }
+  const landTag = (w) => '<span class="dest-tag land" style="border-color:' + LAND_KIND[w.kind].color + ";color:" + LAND_KIND[w.kind].color + '">場外' + (w.sheet ? "・" + esc(w.sheet) : "") + "</span>";
+  const landSearch = (nq) => landItems().map((w) => Object.assign({ src: "preset", tag: landTag(w) }, w))
+    .filter((w) => normJ(w.name + " " + (w.no || "") + " " + (w.sheet || "")).includes(nq));
+
+  // --- .xlsx を読む（zip → XML）---
+  async function unzipEntries(buf) {
+    const dv = new DataView(buf), u8 = new Uint8Array(buf);
+    let eocd = -1;
+    for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new Error("Excel（.xlsx）ファイルではありません");
+    const n = dv.getUint16(eocd + 10, true);
+    let p = dv.getUint32(eocd + 16, true);
+    const td = new TextDecoder("utf-8"), out = {};
+    for (let k = 0; k < n; k++) {
+      if (dv.getUint32(p, true) !== 0x02014b50) break;
+      const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+      const nl = dv.getUint16(p + 28, true), el = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), lo = dv.getUint32(p + 42, true);
+      const name = td.decode(u8.subarray(p + 46, p + 46 + nl));
+      out[name] = { method, csize, lo };
+      p += 46 + nl + el + cl;
+    }
+    return { out, read: async (name) => {
+      const e = out[name];
+      if (!e) return null;
+      const lnl = dv.getUint16(e.lo + 26, true), lel = dv.getUint16(e.lo + 28, true), st = e.lo + 30 + lnl + lel;
+      const data = u8.subarray(st, st + e.csize);
+      if (e.method === 0) return td.decode(data);
+      if (e.method !== 8) throw new Error("対応していない圧縮形式です");
+      if (typeof DecompressionStream === "undefined") throw new Error("このブラウザでは Excel を読めません（Chrome・Edge・Safari の新しい版を使ってください）");
+      const ds = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      return td.decode(await new Response(ds).arrayBuffer());
+    } };
+  }
+  async function readXlsx(buf) {
+    const z = await unzipEntries(buf), xml = (s) => new DOMParser().parseFromString(s, "application/xml");
+    const wbS = await z.read("xl/workbook.xml");
+    if (!wbS) throw new Error("Excel（.xlsx）ファイルではありません");
+    const rels = {}, relS = await z.read("xl/_rels/workbook.xml.rels");
+    if (relS) Array.from(xml(relS).getElementsByTagName("Relationship")).forEach((r) => { rels[r.getAttribute("Id")] = r.getAttribute("Target"); });
+    const ss = [], ssS = await z.read("xl/sharedStrings.xml");
+    if (ssS) Array.from(xml(ssS).getElementsByTagName("si")).forEach((si) => {
+      ss.push(Array.from(si.getElementsByTagName("t")).filter((t) => !t.closest || !t.closest("rPh")).map((t) => t.textContent).join(""));
+    });
+    const sheets = [];
+    for (const sh of Array.from(xml(wbS).getElementsByTagName("sheet"))) {
+      const rid = sh.getAttribute("r:id") || sh.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
+      let tgt = rels[rid] || "";
+      tgt = tgt.replace(/^\/?xl\//, "").replace(/^\//, "");
+      const s = await z.read("xl/" + tgt);
+      if (!s) continue;
+      const rows = [];
+      Array.from(xml(s).getElementsByTagName("row")).forEach((r) => {
+        const rn = +r.getAttribute("r"), cells = [];
+        Array.from(r.getElementsByTagName("c")).forEach((c) => {
+          const ref = c.getAttribute("r") || "", col = ref.replace(/\d+/g, "").split("").reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+          const t = c.getAttribute("t"), v = c.getElementsByTagName("v")[0];
+          let val = "";
+          if (t === "s") val = v ? ss[+v.textContent] || "" : "";
+          else if (t === "inlineStr") val = Array.from(c.getElementsByTagName("t")).map((x) => x.textContent).join("");
+          else val = v ? v.textContent : "";
+          if (col >= 0) cells[col] = String(val).trim();
+        });
+        rows.push({ rn, cells });
+      });
+      sheets.push({ name: sh.getAttribute("name") || "", rows });
+    }
+    return sheets;
+  }
+  // 1つの座標値（緯度または経度）→ 10進数。10進・度分秒（記号・「度分秒」・空白区切り）
+  function landDeg(s) {
+    s = String(s || "").replace(/[０-９．－]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).trim();   // 全角数字→半角（空白は区切りとして残す）
+    if (!s) return NaN;
+    const neg = /^[-−]|[SsWw]/.test(s);
+    const nums = (s.match(/\d+(?:\.\d+)?/g) || []).map(Number);
+    if (!nums.length) return NaN;
+    const v = nums[0] + (nums[1] || 0) / 60 + (nums[2] || 0) / 3600;
+    return neg ? -v : v;
+  }
+  function landParse(sheets) {
+    const items = [], errors = [], per = [];
+    sheets.forEach((sh) => {
+      if (/記入方法/.test(sh.name)) return;
+      const hdr = sh.rows.find((r) => r.cells.some((c) => c));
+      if (!hdr) return;
+      const find = (re) => hdr.cells.findIndex((c) => c && re.test(c));
+      const ci = { name: find(/名称/), lat: find(/緯度/), lon: find(/経度/), xy: find(/座標/), no: find(/番号/), note: find(/備考/) };
+      if (ci.name < 0 || (ci.xy < 0 && (ci.lat < 0 || ci.lon < 0))) {
+        errors.push({ sheet: sh.name, row: hdr.rn, msg: "見出しに「名称」と「緯度」「経度」（または「座標」）がありません" });
+        per.push({ sheet: sh.name, n: 0 }); return;
+      }
+      let n = 0;
+      sh.rows.filter((r) => r.rn > hdr.rn).forEach((r) => {
+        const g = (i) => (i >= 0 ? (r.cells[i] || "").trim() : "");
+        const name = g(ci.name), la = g(ci.lat), lo = g(ci.lon), xy = g(ci.xy);
+        if (!name && !la && !lo && !xy) return;                    // 空行
+        if (!name) { errors.push({ sheet: sh.name, row: r.rn, msg: "名称が空欄" }); return; }
+        let lat, lon;
+        if (xy && !(la && lo)) {
+          const pr = parseCoord(xy);
+          if (pr.error || pr.empty) { const parts = xy.split(/[,，、\/／]/); lat = landDeg(parts[0]); lon = landDeg(parts[1]); } else { lat = pr.lat; lon = pr.lon; }
+        } else { lat = landDeg(la); lon = landDeg(lo); }
+        if (!(lat >= 20 && lat <= 46 && lon >= 122 && lon <= 154)) {
+          errors.push({ sheet: sh.name, row: r.rn, msg: "「" + name + "」の座標を読めません（" + (xy || la + " / " + lo || "空欄") + "）" }); return;
+        }
+        items.push({ name, lat: Math.round(lat * 1e6) / 1e6, lon: Math.round(lon * 1e6) / 1e6, no: g(ci.no), note: g(ci.note), sheet: sh.name });
+        n++;
+      });
+      per.push({ sheet: sh.name, n });
+    });
+    return { items, errors, per };
+  }
+
+  // 入力用テンプレート（.xlsx を base64 で埋め込み。担当者が変わってもソフトからダウンロードできるように）
+  const LAND_TEMPLATE_B64 = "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";
+  function landTemplateDownload() {
+    const bin = atob(LAND_TEMPLATE_B64), u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    const blob = new Blob([u8], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = "場外離着陸場_入力用テンプレート.xlsx";
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+    toast("入力用テンプレートをダウンロードしました");
+  }
+
+  // --- 読み込み画面 ---
+  let landPending = null;
+  function landStatusText() {
+    if (!landData) return "未読み込み";
+    const d = new Date(landData.at || 0);
+    return landData.items.length + " 件（" + esc(landData.file || "") + "　" + (d.getMonth() + 1) + "/" + d.getDate() + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + " 読込）";
+  }
+  function landDlgRender() {
+    $("ldNow").innerHTML = "現在の一覧：" + landStatusText();
+    $("ldUndo").disabled = !landLoad(LAND_PREV);
+    const P = landPending;
+    $("ldApply").disabled = !(P && P.items.length);
+    if (!P) { $("ldResult").innerHTML = '<div class="muted">Excel ファイル（.xlsx）を選ぶと、ここに件数とエラーを表示します。</div>'; return; }
+    const cnt = { air: 0, med: 0, etc: 0 };
+    P.items.forEach((w) => { cnt[landKind(w.name)]++; });
+    $("ldResult").innerHTML =
+      '<div class="ld-file">📄 ' + esc(P.file) + "</div>" +
+      '<div class="ld-total">読み込める地点 <b>' + P.items.length + "</b> 件" + (P.errors.length ? '　<span class="bad">エラー ' + P.errors.length + " 件</span>" : "　エラーなし") + "</div>" +
+      '<div class="ld-kinds">' + Object.keys(LAND_KIND).map((k) => '<span><i style="background:' + LAND_KIND[k].color + '"></i>' + LAND_KIND[k].label + " " + cnt[k] + "件</span>").join("") + "</div>" +
+      '<table class="ld-tbl"><tr><th>シート</th><th>件数</th></tr>' + P.per.map((s) => "<tr><td>" + esc(s.sheet) + "</td><td>" + s.n + "</td></tr>").join("") + "</table>" +
+      (P.errors.length ? '<div class="ld-errh">エラー（この行は読み込みません）</div><ul class="ld-err">' +
+        P.errors.slice(0, 100).map((e) => "<li>" + esc(e.sheet) + "　" + e.row + "行目：" + esc(e.msg) + "</li>").join("") +
+        (P.errors.length > 100 ? "<li>ほか " + (P.errors.length - 100) + " 件</li>" : "") + "</ul>" : "");
+  }
+  function landDlgOpen() { landPending = null; $("ldFile").value = ""; landDlgRender(); $("landDlg").classList.remove("hidden"); }
+  function landDlgClose() { $("landDlg").classList.add("hidden"); }
+  function landChanged() {
+    if (!$("picker").classList.contains("hidden")) { pk.reg = regAll(); pk.land = landItems(); pkRegList(); pkRender(); }
+    landBtnUpdate();
+  }
+  function landBtnUpdate() {
+    const c = $("pkLand");
+    if (c) { c.checked = landShow; c.disabled = !landData || !landData.items.length; }
+    if ($("pkLandN")) $("pkLandN").textContent = landData ? "（" + landData.items.length + "）" : "（未読込）";
+  }
+  (function initLanding() {
+    if (!$("landDlg")) return;
+    $("landImportBtn").addEventListener("click", landDlgOpen);
+    $("ldTemplate").addEventListener("click", landTemplateDownload);
+    $("ldClose").addEventListener("click", landDlgClose);
+    $("ldFile").addEventListener("change", async (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      $("ldResult").innerHTML = '<div class="muted">読み込み中…</div>';
+      try {
+        const r = landParse(await readXlsx(await f.arrayBuffer()));
+        landPending = Object.assign({ file: f.name }, r);
+      } catch (err) {
+        landPending = null;
+        $("ldResult").innerHTML = '<div class="bad">読み込めませんでした：' + esc(err.message || String(err)) + "</div>";
+        $("ldApply").disabled = true;
+        return;
+      }
+      landDlgRender();
+    });
+    $("ldApply").addEventListener("click", () => {
+      if (!landPending || !landPending.items.length) return;
+      try {
+        if (landData) localStorage.setItem(LAND_PREV, JSON.stringify(landData));
+        landData = { items: landPending.items, file: landPending.file, at: Date.now() };
+        localStorage.setItem(LAND_KEY, JSON.stringify(landData));
+      } catch (err) { toast("保存できませんでした（ブラウザの保存容量）", true); return; }
+      landShow = true; try { localStorage.setItem(LAND_SHOW, "1"); } catch (e2) { /* 無視 */ }
+      toast("場外離着陸場 " + landData.items.length + " 件に入れ替えました");
+      landPending = null; landDlgRender(); landChanged();
+    });
+    $("ldUndo").addEventListener("click", () => {
+      const prev = landLoad(LAND_PREV);
+      if (!prev) return;
+      try {
+        if (landData) localStorage.setItem(LAND_PREV, JSON.stringify(landData)); else localStorage.removeItem(LAND_PREV);
+        landData = prev; localStorage.setItem(LAND_KEY, JSON.stringify(landData));
+      } catch (err) { toast("保存できませんでした", true); return; }
+      toast("前の一覧（" + landData.items.length + " 件）に戻しました");
+      landDlgRender(); landChanged();
+    });
+    $("pkLand").addEventListener("change", (e) => {
+      landShow = e.target.checked;
+      try { localStorage.setItem(LAND_SHOW, landShow ? "1" : "0"); } catch (err) { /* 無視 */ }
+      if (!$("picker").classList.contains("hidden")) pkRender();
+    });
+    landBtnUpdate();
+  })();
+
 
   // 救助現場の名称検索（山名・地名・登山口・施設名・住所など。登録地点も対象）
   let siteMeta = null;   // {name, src, coordText}：検索で選んだ地点名（座標を書き換えたら解除）
@@ -409,9 +691,11 @@
     local: (nq) => DEST.map((d, i) => Object.assign({ src: "preset", presetIdx: i,
         tag: d.type === "dp" ? '<span class="dest-tag dp">DP</span>' :
           '<span class="dest-tag ' + (d.group === "市外" ? "h-out" : "h-in") + '">病院' + (d.group ? "・" + esc(d.group) : "") + "</span>" }, d))
-      .filter((d) => normJ(d.name + " " + (d.kana || "")).includes(nq)),
-    onPick: (it) => setDest({ name: it.name, lat: it.lat, lon: it.lon, note: it.note || "", verified: it.src === "geo" ? true : !!it.verified,
-                              type: it.type || "geo", presetIdx: it.presetIdx, fromGeo: it.src === "geo" })
+      .filter((d) => normJ(d.name + " " + (d.kana || "")).includes(nq)).concat(landSearch(nq)),
+    onPick: (it) => setDest(it.landing
+      ? { name: it.name, lat: it.lat, lon: it.lon, note: it.note || "", verified: true, type: it.kind === "med" ? "h" : "dp", fromGeo: false }
+      : { name: it.name, lat: it.lat, lon: it.lon, note: it.note || "", verified: it.src === "geo" ? true : !!it.verified,
+          type: it.type || "geo", presetIdx: it.presetIdx, fromGeo: it.src === "geo" })
   });
   function closeDestResults() { destSearchUI.close(); }
 
@@ -446,9 +730,9 @@
     coordI.addEventListener("input", upd);
     // 経由地の名称検索（登録地点＋国土地理院の地名・施設名・住所）。選ぶと座標も入る。選ばずに入力した名前はそのまま名称になる
     makePlaceSearch({
-      input: nameI, box: row.querySelector(".wp-name-wrap .dest-results"), localLabel: "登録地点",
+      input: nameI, box: row.querySelector(".wp-name-wrap .dest-results"), localLabel: "登録地点・場外離着陸場",
       local: (nq) => regAll().map((w) => Object.assign({ src: "preset", tag: regTag(w) }, w))
-        .filter((w) => normJ(w.name + " " + (w.kana || "")).includes(nq)),
+        .filter((w) => normJ(w.name + " " + (w.kana || "")).includes(nq)).concat(landSearch(nq)),
       onPick: (it) => { coordI.value = coordText(it.lat, it.lon); upd(); }
     });
     const ps = row.querySelector(".wp-preset");
@@ -659,6 +943,7 @@
     state.asPromise = asForRoute(state);
     loadWx(state);
     loadSiteWind(state);
+    loadWindMap(state);                      // 風マップと、風込みの所要時間に使う
 
     if ($("autoKml").checked && document.documentElement.dataset.build !== "ipad") downloadKml();
   }
@@ -712,13 +997,16 @@
 
   /* 区間カード・合計・ナビゲーションログ・活動時間・タイムライン（所要時間に関わる表示） */
   function renderTimes(st) {
+    st.wl = legWindCalc(st);                     // 巡航高度の風（無ければ null＝無風）
+    const PW = planTimes(st);
     // 区間カード
     const wrap = $("legs");
     wrap.innerHTML = "";
     st.legs.forEach((l) => {
       const mag = (l.brg - CFG.magneticVariation + 360) % 360;
       const tl = tol(l.cls), cru = l.nm / CFG.cruiseSpeedKt * 60, adj = legAdj[l.cls] || 0;
-      const ete = Math.max(0, Math.ceil(cru + tl.min - 1e-9) + adj);
+      const pl = PW.legs.find((x) => x.cls === l.cls), w = pl && pl.wind;
+      const ete0 = Math.max(0, Math.ceil(cru + tl.min - 1e-9) + adj), ete = w ? pl.min : ete0;
       const div = document.createElement("div");
       div.className = "card leg " + l.cls;
       const hasWp = l.wps && l.wps.length;
@@ -730,11 +1018,16 @@
             '<div class="v2">' + fmtNum(l.km, 1) + " km" + (hasWp ? "（直行 " + fmtNum(l.direct / KM_PER_NM, 1) + " NM）" : "") + "</div></div>" +
           '<div class="kv brg"><div class="k">' + (hasWp ? "第1レグ 真方位" : "真方位 (TRUE)") + '</div><div class="v">' + fmtBrg(l.brg) + "</div>" +
             '<div class="v2">磁方位 参考 ' + fmtBrg(mag) + " M</div></div>" +
-          '<div class="kv ete"><div class="k">所要時間 目安（' + CFG.cruiseSpeedKt + 'kt・無風）</div>' +
+          '<div class="kv ete"><div class="k">所要時間 目安（' + CFG.cruiseSpeedKt + "kt・" + (w ? "風込み " + fmtNum(cruiseAlt, 0) + "ft" : "無風") + "）</div>" +
             '<div class="v ete-v"><span class="ete-n' + (adj ? " on" : "") + '">' + ete + "<small>分</small></span>" +
               '<span class="ete-btns"><button type="button" class="btn ete-btn" data-leg="' + l.cls + '" data-d="1" title="1分増やす" aria-label="1分増やす">△</button>' +
               '<button type="button" class="btn ete-btn" data-leg="' + l.cls + '" data-d="-1" title="1分減らす" aria-label="1分減らす">▽</button></span></div>' +
-            '<div class="v2">' + (tl.min ? "巡航 " + cru.toFixed(1) + "分＋" + tl.text : "巡航 " + cru.toFixed(1) + "分") +
+            (w ? '<div class="v2 ete-wind"><span class="nw">対地 <b>' + Math.round(w.gs) + "kt</b></span>" +
+                 hwTxt(w).split("・").map((t) => '<span class="nw">' + esc(t) + "</span>").join("") +
+                 '<br><span class="nw">風 ' + fmtBrg(w.wdir) + "/" + Math.round(w.wkt) + 'kt</span><span class="nw">MSM ' + new Date(windMap.times[w.k] * 1000).getHours() + "時</span>" +
+                 '<span class="nw">無風なら ' + ete0 + "分</span></div>"
+               : '<div class="v2 ete-wind muted">' + windStatusTxt() + "</div>") +
+            '<div class="v2">' + (tl.min ? "巡航 " + (w ? w.cru : cru).toFixed(1) + "分＋" + tl.text : "巡航 " + (w ? w.cru : cru).toFixed(1) + "分") +
               (adj ? '<span class="ete-adj">　補正 ' + adjTxt(adj) + ' <button type="button" class="ete-reset" data-leg="' + l.cls + '" data-d="0">戻す</button></span>' : "") + "</div></div>" +
           '<div class="kv"><div class="k">到着地 標高</div><div class="v">' + elevHtmlSmall(elevOf(l.to)) + "</div></div>" +
         "</div>";
@@ -746,8 +1039,8 @@
     const totNm = tot / KM_PER_NM;
     renderNavlog();
     $("totalVal").innerHTML = fmtNum(totNm, 1) + ' <small style="font-size:.45em">NM</small>';
-    $("totalSub").innerHTML = fmtNum(tot, 1) + " km　／　所要 目安 " + st.legs.reduce((a, l) => a + Math.max(0, Math.ceil(l.nm / CFG.cruiseSpeedKt * 60 + tol(l.cls).min - 1e-9) + (legAdj[l.cls] || 0)), 0) + " 分（" +
-      CFG.cruiseSpeedKt + "kt・無風" + (TO_MIN() + LD_MIN() ? "・離着陸を含む" : "") + (st.legs.some((l) => legAdj[l.cls]) ? "・区間の補正を含む" : "") + "・現場/搬送先の滞在時間を除く）<br>" +
+    $("totalSub").innerHTML = fmtNum(tot, 1) + " km　／　所要 目安 " + PW.legs.filter((x) => st.legs.some((l) => l.cls === x.cls)).reduce((a, x) => a + x.min, 0) + " 分（" +
+      CFG.cruiseSpeedKt + "kt・" + (PW.wind ? "風込み " + fmtNum(cruiseAlt, 0) + "ft" : "無風") + (TO_MIN() + LD_MIN() ? "・離着陸を含む" : "") + (st.legs.some((l) => legAdj[l.cls]) ? "・区間の補正を含む" : "") + "・現場/搬送先の滞在時間を除く）<br>" +
       (st.hosp ? "空港 → 現場 → 搬送先 → 空港（3区間）" : "空港 → 現場（片道）※帰投分は含みません") +
       (st.wps.length ? "<br>経由地 " + st.wps.length + " 点を含む（全レグ " + st.legs.reduce((a, l) => a + l.segs.length, 0) + "）" : "");
     renderActivity(st);
@@ -865,7 +1158,7 @@
    *  タイムラインと同じ値になるよう、区間ごとの飛行時間を分単位（切り上げ）にして計算する。 */
   let actAdj = 0;   // パイロット判断による補正（分）。当日の気流等。次の実行でも保持
   let tlHand = Math.max(0, CFG.handoverMin == null || isNaN(+CFG.handoverMin) ? 10 : +CFG.handoverMin);   // 既定 10分   // 病院での引継ぎ時間
-  function planTimes(st) {
+  function planTimes(st, noWind) {
     const spd = CFG.cruiseSpeedKt, endu = fuelEndu(), rsv = fuelRsv();
     const legs = st.legs.map((l) => {
       const t = tol(l.cls), cru = l.nm / spd * 60, adj = legAdj[l.cls] || 0;
@@ -885,6 +1178,14 @@
     let rest = target - ints.reduce((a, v) => a + v, 0);
     raw.map((v, i) => [v - ints[i], i]).sort((x, y) => y[0] - x[0]).forEach(([, i]) => { if (rest > 0) { ints[i]++; rest--; } });
     legs.forEach((l, i) => { l.min = ints[i]; });
+    // 風込みの所要時間（救助活動時間の計算には使わない）
+    const wl = noWind ? null : st.wl;
+    if (wl) legs.forEach((l) => {
+      const w = wl.legs[l.cls];
+      if (!w) return;
+      l.wind = w; l.min = Math.max(0, Math.ceil(w.cru + l.tol.min - 1e-9) + l.adj);
+    });
+    const flyW = legs.reduce((a, l) => a + l.min, 0);
     const hand = st.hosp ? tlHand : 0;
     const limit = endu - rsv;                         // 燃料限界（いま設定している燃料での飛行可能時間）
     const baseLimit = baseEndu() - rsv;               // 救助活動時間の基準（既定燃料。燃料を変えても変わらない）
@@ -892,8 +1193,110 @@
     // 引継ぎ中の燃料は飛行分に換算し、1分単位に切り上げ（安全側。帰投完了と燃料限界の位置がずれないようにする）
     const act = baseLimit - flyBase + actAdj - (st.hosp ? Math.ceil(HAND_DEF * handRate0() - 1e-9) : 0);
     const hr = handRate();                            // 引継ぎ1分の燃料（飛行分換算）
-    return { legs, flyBase, fly: target, hand, hr, handF: Math.ceil(hand * hr - 1e-9), limit, baseLimit, endu, rsv, act, spd };
+    return { legs, flyBase, fly: wl ? flyW : target, wind: !!wl, alt: cruiseAlt, hand, hr, handF: Math.ceil(hand * hr - 1e-9), limit, baseLimit, endu, rsv, act, spd };
   }
+
+  /* ---------- 巡航高度と風（気象庁MSM）による所要時間 ----------
+   *  巡航高度（既定 1,500ft、1,000〜3,000ft、500ft ごと）の風を経路上に約2NMごとに求め、
+   *  対気速度（cruiseSpeedKt）＋風 → 対地速度（横風の修正角を含む）で各区間の所要時間を計算する。
+   *  救助活動時間は無風の時間で計算したまま変えない（風の影響は全行程の時間・残飛行時間・燃料限界の時刻に出る）。
+   *  ルート図の風マップの高度もこの巡航高度に連動する。 */
+  const ALT_KEY = "heliBriefing.cruiseAlt.v1", ALT_MIN = 1000, ALT_MAX = 3000, ALT_STEP = 500;
+  const altClamp = (v) => Math.max(ALT_MIN, Math.min(ALT_MAX, Math.round((+v || 1500) / ALT_STEP) * ALT_STEP));
+  let cruiseAlt = (() => { try { return altClamp(JSON.parse(localStorage.getItem(ALT_KEY) || "{}").ft || CFG.cruiseAltFt || 1500); } catch (e) { return 1500; } })();
+  function altCtlHtml() {
+    return '<span class="alt-ctl"><span class="alt-l">巡航高度</span>' +
+      '<button type="button" class="btn alt-btn" data-alt="-1" title="500ft 下げる">▼</button><b class="alt-v">' + fmtNum(cruiseAlt, 0) + "ft</b>" +
+      '<button type="button" class="btn alt-btn" data-alt="1" title="500ft 上げる">▲</button></span>';
+  }
+  function altCtlUpdate() {
+    document.querySelectorAll(".alt-v").forEach((e) => { e.textContent = fmtNum(cruiseAlt, 0) + "ft"; });
+    document.querySelectorAll(".alt-btn").forEach((b) => { b.disabled = (+b.dataset.alt < 0 && cruiseAlt <= ALT_MIN) || (+b.dataset.alt > 0 && cruiseAlt >= ALT_MAX); });
+  }
+  function setCruiseAlt(v) {
+    const nv = altClamp(v);
+    if (nv === cruiseAlt) { altCtlUpdate(); return; }
+    cruiseAlt = nv;
+    try { localStorage.setItem(ALT_KEY, JSON.stringify({ ft: cruiseAlt })); } catch (e) { /* 保存できない環境 */ }
+    altCtlUpdate();
+    if (typeof wmCtrlUpdate === "function") wmCtrlUpdate();
+    if (state) { renderTimes(state); if (mapView.inited) renderMap(); }
+  }
+  ["altTb", "altTl"].forEach((id) => { const el = $(id); if (el) el.innerHTML = altCtlHtml(); });
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest && e.target.closest(".alt-btn");
+    if (b) setCruiseAlt(cruiseAlt + (+b.dataset.alt) * ALT_STEP);
+  });
+  altCtlUpdate();
+
+  // 経路上の点の風（近い格子点4つの逆距離加重。u,v＝風の流れる向きの成分 kt）
+  function windAtPoint(lat, lon, k, hm) {
+    const pts = windMap.pts;
+    if (!pts.length) return null;
+    const kx = Math.cos(rad(lat));
+    const near = pts.map((p) => ({ p, d: Math.hypot(p.lat - lat, (p.lon - lon) * kx) })).sort((a, b) => a.d - b.d).slice(0, 4);
+    let su = 0, sv = 0, sw = 0;
+    near.forEach(({ p, d }) => {
+      const w = wmAt(p, k, hm);
+      if (!w || w.below) return;
+      const wt = 1 / Math.pow(Math.max(d, 1e-4), 2);
+      su += wt * -w.kt * Math.sin(rad(w.dir)); sv += wt * -w.kt * Math.cos(rad(w.dir)); sw += wt;
+    });
+    return sw ? { u: su / sw, v: sv / sw } : null;
+  }
+  // 出発時刻（タイムライン）からの経過分 → 最も近い予報時刻の番号
+  function windK(minFromDep) {
+    const T = windMap.times;
+    if (!T.length) return 0;
+    const m = /^(\d{1,2}):(\d{2})$/.exec(($("tlDep") && $("tlDep").value) || "");
+    const d = new Date();
+    if (m) d.setHours(+m[1], +m[2], 0, 0);
+    const t = d.getTime() / 1000 + minFromDep * 60;
+    let k = 0;
+    T.forEach((x, i) => { if (Math.abs(x - t) < Math.abs(T[k] - t)) k = i; });
+    return k;
+  }
+  // 各区間の風込みの巡航時間など（風が取れないときは null → 無風で計算）
+  function legWindCalc(st) {
+    if (!windMap.pts.length || !windMap.times.length) return null;
+    const P0 = planTimes(st, true), rescue = rescueOf(P0), tas = CFG.cruiseSpeedKt, hm = cruiseAlt * 0.3048;
+    const out = {};
+    let start = 0;
+    for (const l of P0.legs) {
+      const k = windK(start);
+      start += l.base + (l.cls === "l1" ? rescue : l.cls === "l2" ? (st.hosp ? tlHand : 0) : 0);
+      const segs = l.direct ? [{ from: st.site, to: st.ret, nm: distKm(st.site, st.ret) / KM_PER_NM, brg: bearing(st.site, st.ret) }]
+                            : st.legs.find((x) => x.cls === l.cls).segs;
+      let cru = 0, nmSum = 0, su = 0, sv = 0, hwS = 0, xwS = 0, ok = true;
+      const segOut = [];
+      for (const sg of segs) {
+        const nm = sg.nm, tc = sg.brg, N = Math.max(1, Math.ceil(nm / 2));
+        let t = 0, wcaS = 0, gu = 0, gv = 0;
+        for (let i = 0; i < N && ok; i++) {
+          const f = (i + 0.5) / N, w = windAtPoint(sg.from.lat + (sg.to.lat - sg.from.lat) * f, sg.from.lon + (sg.to.lon - sg.from.lon) * f, k, hm);
+          if (!w) { ok = false; break; }
+          const wkt = Math.hypot(w.u, w.v), wfrom = (deg(Math.atan2(-w.u, -w.v)) + 360) % 360;
+          const b = rad(wfrom - tc), xw = wkt * Math.sin(b), hw = wkt * Math.cos(b);   // xw：右からの横風＋、hw：向かい風＋
+          const wca = Math.asin(Math.max(-0.95, Math.min(0.95, xw / tas)));
+          const gs = Math.max(20, tas * Math.cos(wca) - hw), pnm = nm / N;
+          t += pnm / gs * 60; wcaS += deg(wca) * pnm; gu += w.u * pnm; gv += w.v * pnm;
+          hwS += hw * pnm; xwS += xw * pnm;
+        }
+        if (!ok) break;
+        const wkt = Math.hypot(gu, gv) / (nm || 1), wdir = (deg(Math.atan2(-gu, -gv)) + 360) % 360;
+        segOut.push({ min: t, gs: t > 0 ? nm / t * 60 : tas, th: (tc + wcaS / (nm || 1) + 360) % 360, wdir, wkt });
+        cru += t; nmSum += nm; su += gu; sv += gv;
+      }
+      if (!ok) return null;
+      out[l.cls] = { cru, gs: cru > 0 ? nmSum / cru * 60 : tas, hw: hwS / (nmSum || 1), xw: xwS / (nmSum || 1),
+        wkt: Math.hypot(su, sv) / (nmSum || 1), wdir: (deg(Math.atan2(-su, -sv)) + 360) % 360, k, segs: segOut };
+    }
+    return { legs: out, alt: cruiseAlt };
+  }
+  // 風の説明（区間カード・ナビゲーションログ用）
+  const hwTxt = (w) => (Math.abs(w.hw) < 0.5 ? "" : (w.hw > 0 ? "向かい風 " : "追い風 ") + Math.round(Math.abs(w.hw)) + "kt") +
+    (Math.abs(w.xw) < 0.5 ? "" : (Math.abs(w.hw) < 0.5 ? "" : "・") + "横風 " + (w.xw > 0 ? "右" : "左") + Math.round(Math.abs(w.xw)) + "kt");
+  const windStatusTxt = () => (windMap.loading ? "風を読み込み中のため無風で計算" : windMap.err ? "風を取得できないため無風で計算" : "無風で計算");
 
   /* ルート図の左：タイムラインと同じ「救助活動時間」と「病院での引継ぎ時間」を表示 */
   // 燃料限界の超過分 → 追加が必要な燃料（超過1分あたり 燃費÷60、選んだ単位で表示）
@@ -942,19 +1345,23 @@
 
   // ナビゲーションログ表
   function renderNavlog() {
-    const st = state, spd = CFG.cruiseSpeedKt;
+    const st = state, spd = CFG.cruiseSpeedKt, wl = st.wl;
     let cumNm = 0, cumMin = 0, n = 0;
     let h = '<tr><th>No</th><th class="l">区間</th><th class="l">FROM</th><th class="l">TO</th><th>真方位</th><th>磁方位</th>' +
+      "<th>予報風</th><th>対地速度</th><th>機首方位 真</th>" +
       "<th>距離 NM</th><th>累計 NM</th><th class=\"sub\">距離 km</th><th>所要 分</th><th>累計 分</th><th>TO 標高 ft</th><th class=\"l\">通過空域（参考）</th></tr>";
     st.legs.forEach((l) => {
       l.segs.forEach((g, i) => {
         n++;
-        const min = g.nm / spd * 60;
+        const ws = wl && wl.legs[l.cls] ? wl.legs[l.cls].segs[i] : null;
+        const min = ws ? ws.min : g.nm / spd * 60;
         cumNm += g.nm; cumMin += min;
         const mag = (g.brg - CFG.magneticVariation + 360) % 360;
         h += '<tr class="sec ' + l.cls + '"><td>' + n + '</td><td class="l">' + (i === 0 ? esc(l.title) : "") + "</td>" +
           '<td class="l">' + esc(g.from.name) + '</td><td class="l">' + esc(g.to.name) + "</td>" +
           '<td class="brg">' + fmtBrg(g.brg) + "</td><td>" + fmtBrg(mag) + "</td>" +
+          (ws ? "<td>" + fmtBrg(ws.wdir) + "/" + Math.round(ws.wkt) + "</td><td>" + Math.round(ws.gs) + "kt</td><td>" + fmtBrg(ws.th) + "</td>"
+              : '<td class="muted">―</td><td>' + spd + "kt</td><td>" + fmtBrg(g.brg) + "</td>") +
           '<td class="nm">' + fmtNum(g.nm, 1) + '</td><td class="nm">' + fmtNum(cumNm, 1) + '</td><td class="sub">' + fmtNum(g.km, 1) + "</td>" +
           "<td>" + min.toFixed(1) + "</td><td>" + cumMin.toFixed(1) + "</td>" +
           '<td class="nm">' + ((elevOf(g.to) && elevOf(g.to).ok) ? fmtNum(elevOf(g.to).m * FT_PER_M, 0) + ' <span class="sub">(' + fmtNum(elevOf(g.to).m, 0) + " m)</span>" : "―") + "</td>" +
@@ -964,17 +1371,17 @@
       if (tl.min) {
         cumMin += tl.min;
         const where = (tl.to ? esc(l.from.name) + "で離陸" + tl.to + "分" : "") + (tl.to && tl.ld ? "　" : "") + (tl.ld ? esc(l.to.name) + "で着陸" + tl.ld + "分" : "");
-        h += '<tr class="sec tol ' + l.cls + '"><td></td><td class="l"></td><td class="l" colspan="7">＋ ' + where + "</td>" +
+        h += '<tr class="sec tol ' + l.cls + '"><td></td><td class="l"></td><td class="l" colspan="10">＋ ' + where + "</td>" +
           "<td>" + tl.min.toFixed(1) + "</td><td>" + cumMin.toFixed(1) + '</td><td></td><td class="l"></td></tr>';
       }
       const la = legAdj[l.cls] || 0;
       if (la) {
         cumMin += la;
-        h += '<tr class="sec tol ' + l.cls + '"><td></td><td class="l"></td><td class="l" colspan="7">' + (la > 0 ? "＋" : "−") + " 所要時間の補正（区間カードの△▽）</td>" +
+        h += '<tr class="sec tol ' + l.cls + '"><td></td><td class="l"></td><td class="l" colspan="10">' + (la > 0 ? "＋" : "−") + " 所要時間の補正（区間カードの△▽）</td>" +
           "<td>" + (la > 0 ? "+" : "−") + Math.abs(la).toFixed(1) + "</td><td>" + cumMin.toFixed(1) + '</td><td></td><td class="l"></td></tr>';
       }
     });
-    h += '<tr class="tot"><td></td><td class="l" colspan="5">合計（' + spd + "kt・無風" + (TO_MIN() + LD_MIN() ? "＋離着陸" : "") + "）</td><td class=\"nm\">" + fmtNum(cumNm, 1) +
+    h += '<tr class="tot"><td></td><td class="l" colspan="8">合計（' + spd + "kt・" + (wl ? "風込み " + fmtNum(cruiseAlt, 0) + "ft・MSM予報" : windStatusTxt().replace("で計算", "")) + (TO_MIN() + LD_MIN() ? "＋離着陸" : "") + "）</td><td class=\"nm\">" + fmtNum(cumNm, 1) +
       '</td><td></td><td class="sub">' + fmtNum(cumNm * KM_PER_NM, 1) + "</td><td></td><td>" + cumMin.toFixed(1) + "</td><td></td><td></td></tr>";
     $("navlog").innerHTML = h;
   }
@@ -1284,7 +1691,7 @@
     const P = (p) => ({ x: wx(p.lon, z) - left, y: wy(p.lat, z) - top });
     const mPerPx = Math.cos(rad(st.site.lat)) * 2 * Math.PI * 6378137 / (TILE * Math.pow(2, z));
     const halo = 'paint-order="stroke" stroke="#000" stroke-width="4" stroke-linejoin="round"';
-    let g = airspaceSvg(W, H, left, top, z);
+    let g = airspaceSvg(W, H, left, top, z) + windSvg(W, H, left, top, z);
 
     // 現場周辺の円（50m / 100m 等）
     const sp = P(st.site);
@@ -1843,6 +2250,8 @@
     pk.input = opt.input;
     pk.sel = null; pk.selReg = null;
     pk.reg = regAll();
+    pk.land = landItems();
+    landBtnUpdate();
     pkRegFormShow(false);
     pkRegList();
     $("pkTitle").textContent = opt.title;
@@ -1915,7 +2324,7 @@
         // 登録地点の印の近く（約22px以内）をタップしたら、その登録地点を選ぶ
         const left = pk.cx - box.clientWidth / 2, top = pk.cy - box.clientHeight / 2;
         let best = null, bd = 22;
-        (pk.reg || []).forEach((w) => {
+        (pk.reg || []).concat(landShow ? pk.land || [] : []).forEach((w) => {
           const d = Math.hypot(wx(w.lon, pk.z) - left - px, wy(w.lat, pk.z) - top - py);
           if (d < bd) { bd = d; best = w; }
         });
@@ -1950,7 +2359,10 @@
     pkRegFormShow(false);
     pkRegButtons();
     $("pkOk").disabled = false;
-    $("pkDms").innerHTML = (reg ? '<span class="pk-regname' + (reg.shared ? "" : " local") + '">' + (reg.shared ? "◆ 登録地点 " : "◇ この端末の登録地点 ") + esc(reg.name) + "</span>" : "") + esc(fmtDMS(lat, lon));
+    $("pkDms").innerHTML = (reg ? (reg.landing
+        ? '<span class="pk-regname land" style="color:' + LAND_KIND[reg.kind].color + '">🛬 場外離着陸場 ' + esc(reg.name) + (reg.sheet ? "（" + esc(reg.sheet) + "）" : "") + "</span>"
+        : '<span class="pk-regname' + (reg.shared ? "" : " local") + '">' + (reg.shared ? "◆ 登録地点 " : "◇ この端末の登録地点 ") + esc(reg.name) + "</span>") : "") +
+      esc(fmtDMS(lat, lon)) + (reg && reg.landing && reg.note ? '<div class="pk-landnote">備考：' + esc(reg.note) + "</div>" : "");
     $("pkSub").textContent = fmtDD(lat, lon) + "　標高 取得中…";
     const my = ++pk.seq;
     const t = [asTileOf(lat, lon)];
@@ -1964,7 +2376,8 @@
     if (!pk.sel || !pk.input) return;
     const inp = pk.input, reg = pk.selReg;
     if (reg && inp === $("hospInput")) {
-      setDest({ name: reg.name, lat: reg.lat, lon: reg.lon, note: reg.note || "", verified: true, type: "geo", fromGeo: false });
+      setDest({ name: reg.name, lat: reg.lat, lon: reg.lon, note: reg.note || "", verified: true,
+                type: reg.landing ? (reg.kind === "med" ? "h" : "dp") : "geo", fromGeo: false });
       closePicker(); toast("登録地点「" + reg.name + "」を設定しました");
       if (IS_TOUCH) blurAll(); else inp.focus();
       return;
@@ -1977,7 +2390,7 @@
       else { const row = inp.closest(".wp-row"), ni = row && row.querySelector(".wp-name"); if (ni && !ni.value.trim()) ni.value = reg.name; }
     }
     closePicker();
-    toast(reg ? "登録地点「" + reg.name + "」を設定しました" : "地図から座標を設定しました");
+    toast(reg ? (reg.landing ? "場外離着陸場「" : "登録地点「") + reg.name + "」を設定しました" : "地図から座標を設定しました");
     if (IS_TOUCH) blurAll(); else inp.focus();
   }
 
@@ -1985,9 +2398,13 @@
   function pkRegList() {
     const sel = $("pkRegSel"), c = unproj(pk.cx, pk.cy, pk.z);
     const list = (pk.reg || []).slice();
-    sel.innerHTML = '<option value="">◆ 登録地点へ移動（' + list.length + "）</option>" +
-      list.map((w, i) => '<option value="' + i + '">' + (w.shared ? "◆ " : "◇ ") + esc(w.name) + "</option>").join("");
-    sel.disabled = !list.length;
+    const land = pk.land || [], sheets = [];
+    land.forEach((w) => { if (sheets.indexOf(w.sheet) < 0) sheets.push(w.sheet); });
+    sel.innerHTML = '<option value="">◆ 登録地点' + (land.length ? "・場外離着陸場" : "") + "へ移動（" + (list.length + land.length) + "）</option>" +
+      list.map((w, i) => '<option value="' + i + '">' + (w.shared ? "◆ " : "◇ ") + esc(w.name) + "</option>").join("") +
+      sheets.map((sh) => '<optgroup label="🛬 場外離着陸場・' + esc(sh || "") + '">' +
+        land.map((w, i) => (w.sheet === sh ? '<option value="L' + i + '">' + esc(w.name) + "</option>" : "")).join("") + "</optgroup>").join("");
+    sel.disabled = !(list.length + land.length);
     $("pkRegExport").disabled = !regLocal().length;
   }
   function pkRegButtons() {
@@ -2000,8 +2417,9 @@
   }
   function initRegUI() {
     $("pkRegSel").addEventListener("change", (e) => {
-      const w = pk.reg[+e.target.value]; e.target.value = "";
+      const v = e.target.value, w = v[0] === "L" ? (pk.land || [])[+v.slice(1)] : pk.reg[+v]; e.target.value = "";
       if (!w) return;
+      if (w.landing && !landShow) { landShow = true; try { localStorage.setItem(LAND_SHOW, "1"); } catch (err) { /* 無視 */ } landBtnUpdate(); }
       pkCenter(w, Math.max(pk.z, 13)); pickSet(w.lat, w.lon, w); pkRender();
     });
     $("pkRegAdd").addEventListener("click", () => { if (pk.sel && !pk.selReg) pkRegFormShow(true); });
@@ -2060,6 +2478,17 @@
         g += '<path d="' + d + '" fill="none" stroke="#000" stroke-width="6" stroke-opacity=".5"/>' +
              '<path d="' + d + '" fill="none" stroke="#ffd60a" stroke-width="3" stroke-dasharray="10 7"/>';
       }
+    }
+    // 場外離着陸場（ボタンで表示。赤＝飛行場・ヘリポート／青＝病院関係／緑＝その他）。名前は Z12 以上、または画面内が少ないとき
+    if (landShow) {
+      const lv = (pk.land || []).map((w) => ({ w, q: P(w) })).filter((o) => o.q.x > -30 && o.q.x < W + 30 && o.q.y > -30 && o.q.y < H + 30);
+      const lname = z >= 12 || lv.length <= 20;
+      lv.forEach(({ w, q }) => {
+        const col = LAND_KIND[w.kind].color, on = pk.selReg && pk.selReg.key === w.key, r = on ? 9 : 7;
+        g += '<rect x="' + (q.x - r) + '" y="' + (q.y - r) + '" width="' + 2 * r + '" height="' + 2 * r + '" rx="3" fill="' + col + '" stroke="' + (on ? "#ff2d55" : "#fff") + '" stroke-width="' + (on ? 3.5 : 2) + '"/>' +
+          '<text x="' + q.x + '" y="' + (q.y + 4.5) + '" fill="#fff" font-size="11" font-weight="900" text-anchor="middle" font-family="Arial,sans-serif">H</text>' +
+          (lname ? '<text x="' + (q.x + 11) + '" y="' + (q.y + 16) + '" fill="#fff" font-size="12.5" font-weight="800" ' + halo + ">" + esc(w.name) + "</text>" : "");
+      });
     }
     // 登録地点（◆共通＝紫、◇この端末＝橙）。名前は Z11 以上、または画面内が少ないときに表示
     const vis = (pk.reg || []).map((w) => ({ w, q: P(w) })).filter((o) => o.q.x > -30 && o.q.x < W + 30 && o.q.y > -30 && o.q.y < H + 30);
@@ -2374,8 +2803,12 @@
   const WXC = (() => {
     const c = CFG.wxCriteria || {};
     return {
-      red: Object.assign({ visM: 5000, ceilingFt: 1000, windKt: 30, gustKt: 35 }, c.red || {}),
-      org: Object.assign({ visM: 8000, ceilingFt: 1500, windKt: 20, gustKt: 25, lowCloudFt: 500, gustSpreadKt: 15, spreadC: 2, freezingC: 0 }, c.orange || {}),
+      // 凍結（気温0℃以下）は v2 から赤。旧 config（orange.freezingC）も読めるようにする
+      red: Object.assign({ visM: 5000, ceilingFt: 1000, windKt: 30, gustKt: 35,
+        freezingC: (c.red && c.red.freezingC != null) ? c.red.freezingC : (c.orange && c.orange.freezingC != null) ? c.orange.freezingC : 0 }, c.red || {}),
+      org: Object.assign({ visM: 8000, ceilingFt: 1500, windKt: 20, gustKt: 25, lowCloudFt: 500, gustSpreadKt: 15, spreadC: 2 }, c.orange || {}),
+      // フライトルール「気象等による各種飛行制限」の運用制限（いずれも「超える」「満たさない」で判定）
+      lim: Object.assign({ hoistWindKt: 30, slingWindKt: 25, gustCompKt: 10, paxVisM: 5000, paxCeilingFt: 1500, paxWindKt: 25 }, c.limits || {}),
     };
   })();
   const wxS = { st: null, list: [], sel: 0, seq: 0 };
@@ -2506,8 +2939,10 @@
   const VMC_NOTE = "航空法施行規則第5条：管制圏内の飛行場での離着陸の有視界気象状態";
   const WX_RED_RE = /TS|FG|FZ|PL|GR|SQ|FC|VA|SS|DS|PO/;           // 雷電・霧・着氷性・凍雨・ひょう・スコール・竜巻・火山灰・砂じん嵐 など
   const WX_ORG_RE = /DZ|RA|SN|SG|IC|GS|UP|SH|BR|HZ|FU|DU|SA|BL|DR/;  // 降水・もや・煙霧・ちり など
+  /* 判定は「気象判定ルール（METAR / TAF）共通仕様 v2」（プロジェクトの資料）に従う。
+   *  赤 R1〜R6・橙 O1〜O7・運用制限タグ T1〜T5。境界はフライトルールの「超える」「以上」「以下」に厳密に合わせる */
   function wxJudge(o) {
-    const R = WXC.red, G = WXC.org, red = [], org = [], f = { vis: 0, ceil: 0, wind: 0, wx: 0, cld: 0, low: 0, temp: 0 };
+    const R = WXC.red, G = WXC.org, red = [], org = [], tags = [], f = { vis: 0, ceil: 0, wind: 0, wx: 0, cld: 0, low: 0, temp: 0 };
     const lv = (k, n) => { if (n > f[k]) f[k] = n; };
     // 視程（最小視程があればそちらも判定）
     const vm = [o.vis, o.minvis].filter(Boolean).reduce((m, v) => Math.min(m, v.m), Infinity);
@@ -2528,6 +2963,8 @@
       const wtxt = "風 " + w + "kt" + (g ? "／瞬間 " + g + "kt" : "");
       if (w >= R.windKt || (g !== null && g >= R.gustKt)) { red.push(wtxt + "（" + R.windKt + "kt／瞬間" + R.gustKt + "kt以上）"); lv("wind", 2); }
       else if (w >= G.windKt || (g !== null && g >= G.gustKt)) { org.push(wtxt + "（" + G.windKt + "kt／瞬間" + G.gustKt + "kt以上）"); lv("wind", 1); }
+      // T5 エンジン始動不可：最大瞬間風速（瞬間が無ければ平均）が 35kt 以上（フライトルール (イ)、隊の決定で「以上」）
+      if (Math.max(w, g !== null ? g : w) >= R.gustKt) tags.push({ t: "エンジン始動不可", lv: 2, why: "瞬間 " + Math.max(w, g !== null ? g : w) + "kt（" + R.gustKt + "kt以上）", rule: "(イ)" });
       // 突風性：瞬間風速と平均風速の差
       if (g !== null && g - w >= G.gustSpreadKt && f.wind < 2) { org.push("突風性 平均" + w + "kt と瞬間" + g + "kt の差 " + (g - w) + "kt（" + G.gustSpreadKt + "kt以上）"); lv("wind", 1); }
     }
@@ -2539,9 +2976,9 @@
     if (o.tC !== null && o.dC !== null && o.tC - o.dC <= G.spreadC) {
       org.push("気温と露点の差 " + (Math.round((o.tC - o.dC) * 10) / 10) + "℃（" + G.spreadC + "℃以下）霧・低い雲が発生しやすい"); lv("temp", 1);
     }
-    // 着氷のおそれ（気温。TAFは予想最低気温）
-    if (o.tC !== null && o.tC <= G.freezingC) { org.push("気温 " + o.tC + "℃（" + G.freezingC + "℃以下）"); lv("temp", 1); }
-    if (o.tMin !== null && o.tMin <= G.freezingC) { org.push("予想最低気温 " + o.tMin + "℃（" + G.freezingC + "℃以下）"); lv("temp", 1); }
+    // R6 凍結のおそれ（気温0℃以下。TAFは予想最低気温）：赤（フライトルール (ウ)）
+    if (o.tC !== null && o.tC <= R.freezingC) { red.push("気温 " + o.tC + "℃（" + R.freezingC + "℃以下）凍結のおそれ"); lv("temp", 2); }
+    if (o.tMin !== null && o.tMin <= R.freezingC) { red.push("予想最低気温 " + o.tMin + "℃（" + R.freezingC + "℃以下）凍結のおそれ"); lv("temp", 2); }
     // 天気現象（直前まで＝RE は1段軽く）
     const wr = [], wo = [];
     o.wxc.forEach((c, i) => {
@@ -2554,15 +2991,43 @@
     // 雲の種類
     if (o.cb) { red.push("積乱雲（CB）"); lv("cld", 2); }
     if (o.tcu) { org.push("塔状積雲（TCU）"); lv("cld", 1); }
-    return { lv: red.length ? 2 : org.length ? 1 : 0, red, org, f };
+    // 運用制限タグ T1〜T4（橙。フライトルール (エ)(オ)(カ)(キ)）
+    const L = WXC.lim, W = o.windKt, GC = (o.windKt !== null && o.gustKt !== null) ? o.gustKt - o.windKt : 0;
+    const gcTxt = "突風成分 " + GC + "kt（" + L.gustCompKt + "kt超）";
+    if (W !== null) {
+      const hw = [], sw = [];
+      if (W > L.hoistWindKt) hw.push("風速 " + W + "kt（" + L.hoistWindKt + "kt超）");
+      if (GC > L.gustCompKt) hw.push(gcTxt);
+      if (hw.length) tags.push({ t: "ホイスト不可", lv: 1, why: hw.join("・"), rule: "(エ)" });
+      if (W > L.slingWindKt) sw.push("風速 " + W + "kt（" + L.slingWindKt + "kt超）");
+      if (GC > L.gustCompKt) sw.push(gcTxt);
+      if (sw.length) tags.push({ t: "スリング不可", lv: 1, why: sw.join("・"), rule: "(オ)" });
+    }
+    const pw = [];
+    if (vm < L.paxVisM) pw.push("視程 " + fmtNum(vm, 0) + "m（" + fmtNum(L.paxVisM, 0) + "m未満）");
+    if (o.ceil !== null && o.ceil < L.paxCeilingFt) pw.push("雲高 " + fmtNum(o.ceil, 0) + "ft（" + fmtNum(L.paxCeilingFt, 0) + "ft未満）");
+    if (W !== null && W > L.paxWindKt) pw.push("風速 " + W + "kt（" + L.paxWindKt + "kt超）");
+    if (pw.length) tags.push({ t: "部外者搭乗不可", lv: 1, why: pw.join("・"), rule: "(カ)" });
+    if (GC > L.gustCompKt) tags.push({ t: "病院HP離着陸不可", lv: 1, why: gcTxt, rule: "(キ)" });
+    // 行の色：赤 ＞ 橙（制限タグだけでも橙）
+    return { lv: red.length || tags.some((x) => x.lv === 2) ? 2 : org.length || tags.length ? 1 : 0, red, org, tags, f };
   }
   const LV_CLS = ["", "warn", "bad"];
+  const wxTagsHtml = (tags, small) => tags.map((x) => '<span class="wx-ltag ' + (x.lv === 2 ? "r" : "o") + (small ? " sm" : "") + '" title="フライトルール ' + x.rule + "：" + esc(x.why) + '">' +
+    esc(x.t) + (small ? "" : '<small>（' + esc(x.why) + "）</small>") + "</span>").join("");
   function wxCriteriaHtml() {
     const R = WXC.red, G = WXC.org;
     return '<div class="wx-crit"><b>判定基準</b>　' +
-      '<span class="wx-crit-r">赤</span>視程 ' + fmtNum(R.visM, 0) + "m 未満・雲高 " + fmtNum(R.ceilingFt, 0) + "ft 未満（" + VMC_NOTE + "）、雷電・積乱雲・着氷・霧など、平均風速 " + R.windKt + "kt／瞬間 " + R.gustKt + "kt 以上　" +
-      '<span class="wx-crit-o">橙</span>視程 ' + fmtNum(G.visM, 0) + "m 未満・雲高 " + fmtNum(G.ceilingFt, 0) + "ft 未満、平均風速 " + G.windKt + "kt／瞬間 " + G.gustKt + "kt 以上、降水・もや等、" + fmtNum(G.lowCloudFt, 0) + "ft 未満の雲（FEW・SCT含む）、瞬間と平均の差 " + G.gustSpreadKt + "kt 以上、気温と露点の差 " + G.spreadC + "℃ 以下、気温 " + G.freezingC + "℃ 以下" +
-      "　<span class=\"muted\">※風の基準は運用上の目安</span></div>";
+      '<span class="wx-crit-r">赤</span>視程 ' + fmtNum(R.visM, 0) + "m 未満・雲高 " + fmtNum(R.ceilingFt, 0) + "ft 未満（" + VMC_NOTE + "）、雷電・積乱雲・着氷・霧など、平均風速 " + R.windKt + "kt／瞬間 " + R.gustKt + "kt 以上、気温 " + R.freezingC + "℃ 以下（凍結のおそれ）　" +
+      '<span class="wx-crit-o">橙</span>視程 ' + fmtNum(G.visM, 0) + "m 未満・雲高 " + fmtNum(G.ceilingFt, 0) + "ft 未満、平均風速 " + G.windKt + "kt／瞬間 " + G.gustKt + "kt 以上、降水・もや等、" + fmtNum(G.lowCloudFt, 0) + "ft 未満の雲（FEW・SCT含む）、瞬間と平均の差 " + G.gustSpreadKt + "kt 以上、気温と露点の差 " + G.spreadC + "℃ 以下" +
+      "　<span class=\"muted\">※風の基準は運用上の目安</span>" +
+      '<br><b>運用制限</b>（フライトルール「気象等による各種飛行制限」）　' +
+      '<span class="wx-ltag r">エンジン始動不可</span>瞬間 ' + R.gustKt + "kt 以上 (イ)　" +
+      '<span class="wx-ltag o">ホイスト不可</span>風速 ' + WXC.lim.hoistWindKt + "kt 超・突風成分 " + WXC.lim.gustCompKt + "kt 超 (エ)　" +
+      '<span class="wx-ltag o">スリング不可</span>風速 ' + WXC.lim.slingWindKt + "kt 超・突風成分 " + WXC.lim.gustCompKt + "kt 超 (オ)　" +
+      '<span class="wx-ltag o">部外者搭乗不可</span>視程 ' + WXC.lim.paxVisM / 1000 + "km 未満・雲高 " + fmtNum(WXC.lim.paxCeilingFt, 0) + "ft 未満・風速 " + WXC.lim.paxWindKt + "kt 超 (カ)　" +
+      '<span class="wx-ltag o">病院HP離着陸不可</span>突風成分 ' + WXC.lim.gustCompKt + "kt 超 (キ)　" +
+      '<span class="muted">※突風成分＝最大瞬間風速 − 平均風速。凍結（気温 ' + R.freezingC + "℃ 以下）は赤 (ウ)</span></div>";
   }
 
   // ---- METAR ----
@@ -2692,7 +3157,8 @@
       '<div class="wx-raw">' + esc(M.raw) + "</div>" +
       (J.red.length ? '<div class="wx-bad">⛔ 赤：' + esc(J.red.join("、")) + ((F.vis === 2 || F.ceil === 2) ? "<small>視程・雲高：有視界気象状態に満たない（" + VMC_NOTE + "）</small>" : "") + "</div>" : "") +
       (J.org.length ? '<div class="wx-caution">⚠ 橙：' + esc(J.org.join("、")) + "</div>" : "") +
-      (!J.lv ? '<div class="wx-ok">基準に該当なし</div>' : "") +
+      (J.tags.length ? '<div class="wx-limits"><span class="wx-lim-h">運用制限</span>' + wxTagsHtml(J.tags) + "</div>" : "") +
+      (!J.lv ? '<div class="wx-ok">基準に該当なし（運用制限なし）</div>' : "") +
       '<table class="wx-tbl">' +
         row("風", (o.wind || "―") + (o.varw || ""), LV_CLS[F.wind]) +
         row("視程", o.vis ? o.vis.ja + (o.minvis ? "　最小 " + o.minvis.ja : "") : "―", LV_CLS[F.vis]) +
@@ -2718,15 +3184,16 @@
         '<table class="wx-tbl taf">' + T.groups.map((g) =>
           "<tr" + (g.j.lv ? ' class="' + LV_CLS[g.j.lv] + '"' : "") + "><th>" + esc(g.head) + "</th><td>" + esc(g.line) +
           (g.j.red.length ? '<span class="wx-tag r">赤：' + esc(g.j.red.join("、")) + "</span>" : "") +
-          (g.j.org.length ? '<span class="wx-tag o">橙：' + esc(g.j.org.join("、")) + "</span>" : "") + "</td></tr>").join("") + "</table>";
+          (g.j.org.length ? '<span class="wx-tag o">橙：' + esc(g.j.org.join("、")) + "</span>" : "") +
+          (g.j.tags && g.j.tags.length ? '<div class="wx-tag-row">' + wxTagsHtml(g.j.tags, true) + "</div>" : "") + "</td></tr>").join("") + "</table>";
     }
     h += "</div></div>" + wxCriteriaHtml();
     // 過去数時間の推移（風・視程・シーリング）
     const hist = (s.metars || []).slice(-6).map(parseMetar);
     if (hist.length > 1) {
-      h += '<div class="wx-h" style="margin-top:12px">直近の推移（' + s.id + "）</div><table class=\"wx-hist\"><tr><th>JST</th><th>風</th><th>視程</th><th>天気</th><th>シーリング</th><th>気温/露点</th><th>QNH</th></tr>" +
-        hist.reverse().map((p) => { const q = wxJudge(p.o).f, td = (n) => "<td" + (n ? ' class="' + LV_CLS[n] + '"' : "") + ">"; return "<tr><td>" + jst(p.time).replace(/^\d+日/, "") + "</td>" + td(q.wind) + esc((p.o.wind || "―") + (p.o.varw || "")) + "</td>" + td(q.vis) + esc(p.o.vis ? p.o.vis.ja.replace(/（.*$/, "") : "―") +
-          "</td>" + td(Math.max(q.wx, q.cld)) + esc(p.o.wx.join("、") || "―") + "</td>" + td(Math.max(q.ceil, q.low)) + (p.o.ceil !== null ? fmtNum(p.o.ceil, 0) + "ft" : "―") + "</td>" + td(q.temp) + (p.o.tC !== null ? p.o.tC + "/" + (p.o.dC === null ? "―" : p.o.dC) + "℃" : "―") + "</td><td>" + esc((p.o.qnh || "―").replace(/（.*$/, "")) + "</td></tr>"; }).join("") + "</table>";
+      h += '<div class="wx-h" style="margin-top:12px">直近の推移（' + s.id + "）</div><table class=\"wx-hist\"><tr><th>JST</th><th>風</th><th>視程</th><th>天気</th><th>シーリング</th><th>気温/露点</th><th>QNH</th><th>運用制限</th></tr>" +
+        hist.reverse().map((p) => { const qq = wxJudge(p.o), q = qq.f, td = (n) => "<td" + (n ? ' class="' + LV_CLS[n] + '"' : "") + ">"; return "<tr><td>" + jst(p.time).replace(/^\d+日/, "") + "</td>" + td(q.wind) + esc((p.o.wind || "―") + (p.o.varw || "")) + "</td>" + td(q.vis) + esc(p.o.vis ? p.o.vis.ja.replace(/（.*$/, "") : "―") +
+          "</td>" + td(Math.max(q.wx, q.cld)) + esc(p.o.wx.join("、") || "―") + "</td>" + td(Math.max(q.ceil, q.low)) + (p.o.ceil !== null ? fmtNum(p.o.ceil, 0) + "ft" : "―") + "</td>" + td(q.temp) + (p.o.tC !== null ? p.o.tC + "/" + (p.o.dC === null ? "―" : p.o.dC) + "℃" : "―") + "</td><td>" + esc((p.o.qnh || "―").replace(/（.*$/, "")) + '</td><td class="lim">' + (qq.tags.length ? wxTagsHtml(qq.tags, true) : "―") + "</td></tr>"; }).join("") + "</table>";
     }
     box.innerHTML = h;
   }
@@ -2735,7 +3202,7 @@
     if (!b) return;
     wxS.sel = +b.dataset.i; renderWx();
   });
-  $("wxReload").addEventListener("click", () => { if (state) { loadWx(state); loadSiteWind(state); } });
+  $("wxReload").addEventListener("click", () => { if (state) { loadWx(state); loadSiteWind(state); loadWindMap(state, true); } });
 
   /* ------------------------------------------------------------------
    *  QRコード生成（バイトモード・誤り訂正 M/L、外部ライブラリなし）
@@ -2947,7 +3414,7 @@
       r: getRetMode(),
       s: [(siteMeta && siteMeta.name) || "", r5(st.site.lat), r5(st.site.lon)],
       h: st.hosp ? [destMeta ? destMeta.name : "", r5(st.hosp.lat), r5(st.hosp.lon)] : null,
-      w, a: [legAdj.l1 || 0, legAdj.l2 || 0, legAdj.l3 || 0], k: tlHand, o: tlRescueOff, t: $("tlDep").value || "",
+      w, a: [legAdj.l1 || 0, legAdj.l2 || 0, legAdj.l3 || 0], k: tlHand, o: tlRescueOff, t: $("tlDep").value || "", z: cruiseAlt,
       f: [Math.round(fuel.L * 10) / 10, Math.round(fuel.burnL * 10) / 10, fuel.unit, Math.round(idleL() * 10) / 10]
     };
     const data = b64url(QR.utf8(JSON.stringify(obj)));
@@ -3042,6 +3509,7 @@
     if (typeof o.k === "number") tlHand = o.k;
     if (typeof o.o === "number") tlRescueOff = o.o;
     if (o.t) $("tlDep").value = o.t;
+    if (o.z) { cruiseAlt = altClamp(o.z); try { localStorage.setItem(ALT_KEY, JSON.stringify({ ft: cruiseAlt })); } catch (e) { /* 保存不可 */ } altCtlUpdate(); }
     if (Array.isArray(o.f) && o.f[0] > 0 && o.f[1] > 0) { fuel = { L: +o.f[0], burnL: +o.f[1], idleL: o.f[3] > 0 ? +o.f[3] : fuelDefault().idleL, unit: fuelUnitOk(o.f[2]) }; fuelSave(); fuelRender(true); }
     updateHints();
     run();
@@ -3060,6 +3528,47 @@
     } catch (e) { toast("受け取った情報を読み込めませんでした：" + e.message, true); }
   })();
 
+
+  /* ------------------------------------------------------------------
+   *  送受信（📡 Firebase）  hbcloud.js を使う
+   *   PC：「📡 ナビへ送信」→ 確認画面 → 送信 → 受信確認（ナビアプリが受信・反映したか）
+   *   受け取り（PC・iPad）：何も入力されていなければ自動で反映、入力済みなら確認してから反映
+   * ------------------------------------------------------------------ */
+  function cloudPayload() {
+    const st = state;
+    const ip = buildIpadPayload(st), bp = buildBriefPayload(st), o = bp.obj;
+    const enc = (x) => b64url(QR.utf8(JSON.stringify(x)));
+    const site = o.s[0] || "救助現場（" + fmtDMS(o.s[1], o.s[2]) + "）";
+    return {
+      hb1: enc(ip.obj), hbf: enc(o),
+      sum: { site, hosp: o.h ? (o.h[0] || "搬送先") : "", wp: o.w.length, dep: o.d ? o.d[0] : baseP.name, t: o.t || "",
+        text: "救助現場：" + site + "　搬送先：" + (o.h ? (o.h[0] || "（座標指定）") : "なし") + "　経由地：" + o.w.length + "か所" + (o.t ? "　出発 " + o.t : "") }
+    };
+  }
+  if (window.HBCloud) {
+    const fb = CFG.firebase || {};
+    HBCloud.init({
+      apiKey: fb.apiKey, databaseURL: fb.databaseURL, authUrl: fb.authUrl, tokenUrl: fb.tokenUrl, pollMs: fb.pollMs, fastPollMs: fb.fastPollMs, noStream: fb.noStream,
+      app: "brief", ttlMin: CFG.cloudTtlMin || 60, ackAlertSec: CFG.cloudAckAlertSec || 60,
+      onNotice: (t, e) => toast(t, e),
+      onQr: () => { if (state) openIpadQr(); else toast("先に「実行」してください", true); },
+      onResend: () => (state ? cloudPayload() : null)
+    });
+    HBCloud.receiver({
+      isEmpty: () => $("results").classList.contains("hidden") && !$("siteInput").value.trim(),
+      isBusy: () => false,
+      apply: (m) => {
+        const o = HBCloud.readHbf(m);
+        if (!o || o.v !== 1 || !o.s) throw new Error("形式が違います");
+        importBrief(o);
+      }
+    });
+    HBCloud.mountChip($("cloudChip"));
+    $("cloudSendBtn").addEventListener("click", () => {
+      if (!state) { toast("先に「実行」してください", true); return; }
+      HBCloud.openSend(cloudPayload());
+    });
+  } else { $("cloudChip").classList.add("hidden"); $("cloudSendBtn").classList.add("hidden"); }
 
   /* ------------------------------------------------------------------
    *  救助現場の風（地上・上空1500ft）
@@ -3138,6 +3647,505 @@
     return { time: new Date(H.time[k] * 1000), ground, sfc: H.wind_speed_10m[k] === null ? null : { kt: H.wind_speed_10m[k], dir: H.wind_direction_10m[k] }, at };
   }
 
+  /* ---------- 風マップ（ルート図に重ねる）----------
+   *  気象庁メソモデル MSM（Open-Meteo 経由）の風を、飛行経路の周り（片側約6km）に約5km間隔で取得し、
+   *  指定した高度（1,500〜2,500ft・平均海面上）に内挿して矢印で表示する。矢印は風の吹いていく向き。
+   *  色：20kt未満＝緑系（弱いほど淡い）、20kt以上＝橙、30kt以上＝赤（気象判定の風の基準と同じ） */
+  const WM_KEY = "heliBriefing.windmap.v1";
+  const WM_LEVELS = [1000, 975, 950, 925, 900, 850, 800, 700];   // 〜約10,000ft（別ウィンドウの風マップ用に上層まで）
+  const wmSet = (() => {
+    const d = { on: true, ft: 2000 };
+    try { Object.assign(d, JSON.parse(localStorage.getItem(WM_KEY) || "{}")); } catch (e) { /* 保存なし */ }
+    d.ft = Math.max(1500, Math.min(2500, Math.round(+d.ft / 100) * 100 || 2000));
+    return d;
+  })();
+  const wmSave = () => { try { localStorage.setItem(WM_KEY, JSON.stringify(wmSet)); } catch (e) { /* 保存できない環境 */ } };
+  let windMap = { sig: "", loading: false, err: "", pts: [], times: [], k: 0 };
+  let wmSeq = 0;
+  const wmColor = (kt) => (kt >= WXC.red.windKt ? "#ff3b30" : kt >= WXC.org.windKt ? "#ff9f0a" : kt >= 10 ? "#34c759" : "#b9f6ca");
+
+  // 経路の周りの格子点（局所平面で計算）
+  function wmGrid(st) {
+    const lat0 = st.site.lat, kx = 111.32 * Math.cos(rad(lat0)), ky = 110.574;
+    const xy = (p) => ({ x: p.lon * kx, y: p.lat * ky });
+    const segs = [];
+    st.legs.forEach((l) => l.segs.forEach((sg) => segs.push([xy(sg.from), xy(sg.to)])));
+    if (!segs.length) return [];
+    const dSeg = (p, a, b) => {
+      const dx = b.x - a.x, dy = b.y - a.y, L = dx * dx + dy * dy;
+      const t = L ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L)) : 0;
+      return Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
+    };
+    const R = 6;                                       // 経路からの幅（km）
+    const xs = segs.flatMap((s) => [s[0].x, s[1].x]), ys = segs.flatMap((s) => [s[0].y, s[1].y]);
+    for (let S = 5; S < 40; S *= 1.25) {               // 格子間隔（km）。点が多すぎるときは広げる
+      const out = [];
+      for (let y = Math.min(...ys) - R; y <= Math.max(...ys) + R; y += S)
+        for (let x = Math.min(...xs) - R; x <= Math.max(...xs) + R; x += S) {
+          const p = { x, y };
+          if (segs.some((s) => dSeg(p, s[0], s[1]) <= R)) out.push({ lat: y / ky, lon: x / kx });
+        }
+      if (out.length <= 120) return out;
+    }
+    return [];
+  }
+
+  // 1地点・1時刻の高度別プロファイル → 高度 hm（m, MSL）の風
+  function wmAt(pt, k, hm) {
+    const H = pt.H, prof = [];
+    WM_LEVELS.forEach((l) => {
+      const h = H["geopotential_height_" + l + "hPa"][k], s = H["wind_speed_" + l + "hPa"][k], d = H["wind_direction_" + l + "hPa"][k];
+      if (h != null && s != null && d != null && h > pt.ground + 10) prof.push({ h, u: -s * Math.sin(rad(d)), v: -s * Math.cos(rad(d)) });
+    });
+    if (hm < pt.ground + 30) return { below: true };   // 地形より低い
+    if (!prof.length) return null;
+    prof.sort((a, b) => a.h - b.h);
+    let a = prof[0], b = prof[prof.length - 1];
+    if (hm <= a.h) b = a; else if (hm >= b.h) a = b;
+    else for (let i = 0; i < prof.length - 1; i++) if (prof[i].h <= hm && hm <= prof[i + 1].h) { a = prof[i]; b = prof[i + 1]; break; }
+    const f = b.h === a.h ? 0 : (hm - a.h) / (b.h - a.h);
+    const u = a.u + (b.u - a.u) * f, v = a.v + (b.v - a.v) * f;
+    return { kt: Math.hypot(u, v), dir: (deg(Math.atan2(-u, -v)) + 360) % 360 };
+  }
+
+  // 出発時刻（タイムライン）に最も近い予報時刻
+  function wmDefaultK() {
+    const T = windMap.times;
+    if (!T.length) return 0;
+    let target = Date.now() / 1000;
+    const dep = ($("tlDep") && $("tlDep").value) || "";
+    const m = /^(\d{1,2}):(\d{2})$/.exec(dep);
+    if (m) {
+      const d = new Date(); d.setHours(+m[1], +m[2], 0, 0);
+      if (d.getTime() / 1000 > target - 1800) target = d.getTime() / 1000;
+    }
+    let k = 0;
+    T.forEach((t, i) => { if (Math.abs(t - target) < Math.abs(T[k] - target)) k = i; });
+    return k;
+  }
+  const wmTimeTxt = (t) => { const d = new Date(t * 1000); return (d.getMonth() + 1) + "/" + d.getDate() + " " + d.getHours() + "時"; };
+
+  async function loadWindMap(st, force) {
+    const pts = wmGrid(st);
+    const sig = pts.map((p) => p.lat.toFixed(3) + "," + p.lon.toFixed(3)).join(";");
+    if (!force && sig === windMap.sig && (windMap.pts.length || windMap.loading)) { wmCtrlUpdate(); return; }
+    const my = ++wmSeq;
+    windMap = { sig, loading: true, err: "", pts: [], times: [], k: 0 };
+    wmCtrlUpdate(); if (mapView.inited) renderMap();
+    if (!pts.length) { windMap.loading = false; windMap.err = "経路がありません"; wmCtrlUpdate(); return; }
+    try {
+      const vars = [].concat(...WM_LEVELS.map((l) => ["wind_speed_" + l + "hPa", "wind_direction_" + l + "hPa", "geopotential_height_" + l + "hPa"]));
+      const url = "https://api.open-meteo.com/v1/forecast?latitude=" + pts.map((p) => p.lat.toFixed(4)).join(",") +
+        "&longitude=" + pts.map((p) => p.lon.toFixed(4)).join(",") +
+        "&hourly=" + vars.join(",") + "&models=jma_msm&wind_speed_unit=kn&timeformat=unixtime&past_hours=1&forecast_hours=9";
+      let j = await fetchJson(url, 20000);
+      if (my !== wmSeq) return;
+      if (!Array.isArray(j)) j = [j];
+      if (!j.length || !j[0].hourly) throw new Error((j[0] && j[0].reason) || "データなし");
+      windMap.pts = j.map((o, i) => ({ lat: pts[i].lat, lon: pts[i].lon, ground: o.elevation || 0, H: o.hourly }));
+      windMap.times = j[0].hourly.time.slice();
+      windMap.k = wmDefaultK();
+    } catch (e) {
+      if (my !== wmSeq) return;
+      windMap.err = "風を取得できません（" + (e.message || e) + "）";
+    }
+    windMap.loading = false;
+    wmCtrlUpdate();
+    if (state === st) renderTimes(st);       // 風込みの所要時間に更新
+    if (mapView.inited && state) renderMap();
+  }
+
+  function wmCtrlUpdate() {
+    const on = $("mapWind"), sel = $("mapWindT"), box = $("mapWindBox");
+    if (!on) return;
+    on.checked = wmSet.on;
+    box.classList.toggle("hidden", !wmSet.on);
+    $("mapWindFtV").textContent = fmtNum(cruiseAlt, 0) + "ft";
+    sel.innerHTML = windMap.times.map((t, i) => '<option value="' + i + '"' + (i === windMap.k ? " selected" : "") + ">" + wmTimeTxt(t) + "</option>").join("") ||
+      '<option value="0">' + (windMap.loading ? "読込中…" : "―") + "</option>";
+  }
+
+  // ルート図に重ねる SVG（drawOverlay から呼ぶ）
+  function windSvg(W, H, left, top, z) {
+    if (!wmSet.on || !state) return "";
+    const hm = cruiseAlt * 0.3048, k = windMap.k, drawn = [];
+    let g = "";
+    windMap.pts.forEach((pt) => {
+      const x = wx(pt.lon, z) - left, y = wy(pt.lat, z) - top;
+      if (x < -20 || y < -20 || x > W + 20 || y > H + 20) return;
+      if (drawn.some((q) => Math.hypot(q[0] - x, q[1] - y) < 40)) return;   // 重なる点は間引く
+      drawn.push([x, y]);
+      const w = wmAt(pt, k, hm);
+      if (!w) return;
+      if (w.below) {
+        g += '<g transform="translate(' + x.toFixed(1) + "," + y.toFixed(1) + ')" opacity=".75"><path d="M-5,-5 L5,5 M5,-5 L-5,5" stroke="#000" stroke-width="5"/><path d="M-5,-5 L5,5 M5,-5 L-5,5" stroke="#c7ced6" stroke-width="2.5"/></g>';
+        return;
+      }
+      const col = wmColor(w.kt), to = (w.dir + 180) % 360;
+      g += '<g transform="translate(' + x.toFixed(1) + "," + y.toFixed(1) + ')">' +
+        '<g transform="rotate(' + to.toFixed(0) + ')">' +
+          '<path d="M0,13 L0,-8" stroke="#000" stroke-width="7" stroke-linecap="round"/><path d="M0,-17 L-8,-5 L8,-5 Z" fill="#000" stroke="#000" stroke-width="3" stroke-linejoin="round"/>' +
+          '<path d="M0,13 L0,-8" stroke="' + col + '" stroke-width="3.5" stroke-linecap="round"/><path d="M0,-16 L-6.5,-6 L6.5,-6 Z" fill="' + col + '"/>' +
+        "</g>" +
+        '<text x="10" y="17" fill="' + col + '" font-size="12" font-weight="800" font-family="Consolas,monospace" paint-order="stroke" stroke="#000" stroke-width="3.5">' + Math.round(w.kt) + "</text></g>";
+    });
+    // 凡例（左下）
+    const R = WXC.red.windKt, O = WXC.org.windKt;
+    const head = "風 " + fmtNum(cruiseAlt, 0) + "ft（巡航高度・海面上）" +
+      (windMap.loading ? "　読込中…" : windMap.err ? "　" + windMap.err : windMap.times.length ? "　MSM " + wmTimeTxt(windMap.times[k]) : "");
+    const chip = (x, c, t) => '<rect x="' + x + '" y="' + (H - 34) + '" width="12" height="12" rx="2" fill="' + c + '" stroke="#000"/>' +
+      '<text x="' + (x + 16) + '" y="' + (H - 24) + '" fill="#fff" font-size="12" font-weight="700">' + t + "</text>";
+    g += '<g class="wm-legend" transform="translate(0,-56)"><rect x="8" y="' + (H - 58) + '" width="330" height="46" rx="6" fill="#06090d" fill-opacity=".82" stroke="#3a4654"/>' +
+      '<text x="16" y="' + (H - 41) + '" fill="#fff" font-size="12.5" font-weight="800">' + esc(head) + "</text>" +
+      chip(16, "#b9f6ca", "10kt未満") + chip(92, "#34c759", "〜" + O + "kt") + chip(160, "#ff9f0a", O + "kt〜") + chip(225, "#ff3b30", R + "kt〜") +
+      '<text x="286" y="' + (H - 24) + '" fill="#c7ced6" font-size="12" font-weight="700">× 地形</text></g>';
+    return g;
+  }
+
+  // 操作（ルート図の「風」）
+  (function wmInitCtrl() {
+    const on = $("mapWind");
+    if (!on) return;
+    on.addEventListener("change", () => {
+      wmSet.on = on.checked; wmSave(); wmCtrlUpdate();
+      if (wmSet.on && state && !windMap.pts.length && !windMap.loading) loadWindMap(state, true);
+      else if (state) renderMap();
+    });
+    $("mapWindDn").addEventListener("click", () => setCruiseAlt(cruiseAlt - ALT_STEP));   // 巡航高度と連動
+    $("mapWindUp").addEventListener("click", () => setCruiseAlt(cruiseAlt + ALT_STEP));
+    $("mapWindT").addEventListener("change", (e) => { windMap.k = +e.target.value || 0; if (state) renderMap(); });
+    wmCtrlUpdate();
+  })();
+
+  /* ---------- 風マップ（別ウィンドウ）----------
+   *  気象欄の「🌬 風マップ（別ウィンドウ）」から開く。ルート図と同じ風データ（気象庁MSM・経路周辺）を、
+   *  任意の高度（500〜10,000ft・海面上）で表示する。新しいウィンドウに自己完結のページを書き込む
+   *  （file:// でも動くよう、ページの中身はこの関数群から文字列で作る） */
+  const WW_KEY = "heliBriefing.windwin.v1";
+  function windWinData() {
+    const st = state;
+    let ft = 3000;
+    try { ft = +(JSON.parse(localStorage.getItem(WW_KEY) || "{}").ft) || 3000; } catch (e) { /* 保存なし */ }
+    const pin = (p, name, color) => ({ lat: p.lat, lon: p.lon, name, color });
+    const pins = [pin(st.dep, (st.depIsBase ? "" : "出発 ") + st.dep.name, "#30d158")];
+    if (st.ret !== st.dep) pins.push(pin(st.ret, "帰投 " + st.ret.name, "#30d158"));
+    if (st.hosp) pins.push(pin(st.hosp, shortName(st.hosp.name), "#ffd60a"));
+    (st.wps || []).forEach((w) => pins.push(pin(w, w.code, "#ffffff")));
+    pins.push(pin(st.site, "救助現場", "#ff3b30"));
+    return {
+      segs: [].concat(...st.legs.map((l) => l.segs.map((sg) => [sg.from.lat, sg.from.lon, sg.to.lat, sg.to.lon, LEG_COL[l.cls]]))),
+      pins, levels: WM_LEVELS, red: WXC.red.windKt, org: WXC.org.windKt,
+      pts: windMap.pts.map((p) => ({ lat: p.lat, lon: p.lon, ground: p.ground, H: p.H })),
+      times: windMap.times, k: windMap.k, ft: Math.max(500, Math.min(10000, ft)),
+      std: MAP_LAYERS.std.url, hill: HILLSHADE.url, title: (st.site.name || "救助現場")
+    };
+  }
+
+  // 別ウィンドウのページ本体（外の変数を使わない純粋な関数。toString で埋め込む）
+  function windViewerMain(D) {
+    const $ = (id) => document.getElementById(id);
+    const TILE = 256, rad = (d) => d * Math.PI / 180, deg = (r) => r * 180 / Math.PI;
+    const wx = (lon, z) => (lon + 180) / 360 * TILE * Math.pow(2, z);
+    const wy = (lat, z) => { const s = Math.sin(rad(lat)); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * TILE * Math.pow(2, z); };
+    const V = { z: 10, cx: 0, cy: 0, ft: D.ft, k: D.k };
+    const fmt = (n) => Math.round(n).toLocaleString();
+    const tTxt = (t) => { const d = new Date(t * 1000); return (d.getMonth() + 1) + "/" + d.getDate() + " " + d.getHours() + "時"; };
+    const color = (kt) => (kt >= D.red ? "#ff3b30" : kt >= D.org ? "#ff9f0a" : kt >= 10 ? "#34c759" : "#b9f6ca");
+    function at(pt, k, hm) {
+      const H = pt.H, prof = [];
+      D.levels.forEach((l) => {
+        const h = H["geopotential_height_" + l + "hPa"], s = H["wind_speed_" + l + "hPa"], d = H["wind_direction_" + l + "hPa"];
+        if (!h || !s || !d) return;
+        if (h[k] != null && s[k] != null && d[k] != null && h[k] > pt.ground + 10) prof.push({ h: h[k], u: -s[k] * Math.sin(rad(d[k])), v: -s[k] * Math.cos(rad(d[k])) });
+      });
+      if (hm < pt.ground + 30) return { below: true };
+      if (!prof.length) return null;
+      prof.sort((a, b) => a.h - b.h);
+      let a = prof[0], b = prof[prof.length - 1];
+      if (hm <= a.h) b = a; else if (hm >= b.h) a = b;
+      else for (let i = 0; i < prof.length - 1; i++) if (prof[i].h <= hm && hm <= prof[i + 1].h) { a = prof[i]; b = prof[i + 1]; break; }
+      const f = b.h === a.h ? 0 : (hm - a.h) / (b.h - a.h), u = a.u + (b.u - a.u) * f, v = a.v + (b.v - a.v) * f;
+      return { kt: Math.hypot(u, v), dir: (deg(Math.atan2(-u, -v)) + 360) % 360 };
+    }
+    function fit() {
+      const box = $("map"), W = box.clientWidth, H = box.clientHeight, all = D.pins.concat(D.pts);
+      let z = 14;
+      for (; z > 6; z--) {
+        const xs = all.map((p) => wx(p.lon, z)), ys = all.map((p) => wy(p.lat, z));
+        if (Math.max(...xs) - Math.min(...xs) <= W - 80 && Math.max(...ys) - Math.min(...ys) <= H - 80) break;
+      }
+      const xs = all.map((p) => wx(p.lon, z)), ys = all.map((p) => wy(p.lat, z));
+      V.z = z; V.cx = (Math.max(...xs) + Math.min(...xs)) / 2; V.cy = (Math.max(...ys) + Math.min(...ys)) / 2;
+    }
+    const cache = new Map();
+    function tiles(W, H, left, top) {
+      const used = new Set(), z = V.z, n = Math.pow(2, z), div = $("tiles");
+      [[D.std, 1, 1], [D.hill, 0.45, 2]].forEach(([url, op, zi]) => {
+        for (let ty = Math.max(0, Math.floor(top / TILE)); ty <= Math.min(n - 1, Math.floor((top + H) / TILE)); ty++)
+          for (let tx = Math.floor(left / TILE); tx <= Math.floor((left + W) / TILE); tx++) {
+            const src = url.replace("{z}", z).replace("{x}", ((tx % n) + n) % n).replace("{y}", ty), key = z + "|" + tx + "|" + src;
+            used.add(key);
+            let img = cache.get(key);
+            if (!img) { img = new Image(); img.src = src; img.draggable = false; img.onerror = () => { img.style.visibility = "hidden"; }; cache.set(key, img); div.appendChild(img); }
+            img.style.cssText = "position:absolute;left:" + Math.round(tx * TILE - left) + "px;top:" + Math.round(ty * TILE - top) + "px;width:256px;height:256px;opacity:" + op + ";z-index:" + zi;
+          }
+      });
+      cache.forEach((img, key) => { if (!used.has(key)) { img.remove(); cache.delete(key); } });
+    }
+    function render() {
+      const box = $("map"), W = box.clientWidth, H = box.clientHeight, left = V.cx - W / 2, top = V.cy - H / 2, z = V.z;
+      tiles(W, H, left, top);
+      const P = (lat, lon) => [wx(lon, z) - left, wy(lat, z) - top];
+      let g = "";
+      D.segs.forEach((s) => {
+        const a = P(s[0], s[1]), b = P(s[2], s[3]);
+        g += '<line x1="' + a[0] + '" y1="' + a[1] + '" x2="' + b[0] + '" y2="' + b[1] + '" stroke="#000" stroke-opacity=".55" stroke-width="8" stroke-linecap="round"/>' +
+             '<line x1="' + a[0] + '" y1="' + a[1] + '" x2="' + b[0] + '" y2="' + b[1] + '" stroke="' + s[4] + '" stroke-width="4" stroke-linecap="round"/>';
+      });
+      const hm = V.ft * 0.3048, drawn = [], spacing = Math.max(38, Math.min(60, W / 22));
+      D.pts.forEach((pt) => {
+        const q = P(pt.lat, pt.lon);
+        if (q[0] < -20 || q[1] < -20 || q[0] > W + 20 || q[1] > H + 20) return;
+        if (drawn.some((r) => Math.hypot(r[0] - q[0], r[1] - q[1]) < spacing)) return;
+        drawn.push(q);
+        const w = at(pt, V.k, hm);
+        if (!w) return;
+        if (w.below) { g += '<g transform="translate(' + q[0] + "," + q[1] + ')" opacity=".75"><path d="M-6,-6 L6,6 M6,-6 L-6,6" stroke="#000" stroke-width="5"/><path d="M-6,-6 L6,6 M6,-6 L-6,6" stroke="#c7ced6" stroke-width="2.5"/></g>'; return; }
+        const c = color(w.kt);
+        g += '<g transform="translate(' + q[0] + "," + q[1] + ')"><g transform="rotate(' + Math.round((w.dir + 180) % 360) + ')">' +
+          '<path d="M0,16 L0,-10" stroke="#000" stroke-width="8" stroke-linecap="round"/><path d="M0,-20 L-9,-6 L9,-6 Z" fill="#000" stroke="#000" stroke-width="3" stroke-linejoin="round"/>' +
+          '<path d="M0,16 L0,-10" stroke="' + c + '" stroke-width="4" stroke-linecap="round"/><path d="M0,-19 L-7.5,-7 L7.5,-7 Z" fill="' + c + '"/></g>' +
+          '<text x="12" y="20" fill="' + c + '" font-size="14" font-weight="800" font-family="Consolas,monospace" paint-order="stroke" stroke="#000" stroke-width="4">' +
+          Math.round(w.kt) + '</text><title>' + Math.round(w.dir) + "° " + Math.round(w.kt) + "kt</title></g>";
+      });
+      D.pins.forEach((p) => {
+        const q = P(p.lat, p.lon);
+        g += '<circle cx="' + q[0] + '" cy="' + q[1] + '" r="8" fill="' + p.color + '" stroke="#fff" stroke-width="2.5"/>' +
+          '<text x="' + q[0] + '" y="' + (q[1] - 14) + '" fill="#fff" font-size="15" font-weight="800" text-anchor="middle" paint-order="stroke" stroke="#000" stroke-width="4">' +
+          String(p.name).replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[m]) + "</text>";
+      });
+      const svg = $("ov"); svg.setAttribute("viewBox", "0 0 " + W + " " + H); svg.innerHTML = g;
+      $("ftV").value = V.ft; $("ftR").value = V.ft;
+      $("info").textContent = "高度 " + fmt(V.ft) + "ft（海面上）　MSM " + (D.times.length ? tTxt(D.times[V.k]) : "") + "　Z" + z;
+    }
+    // 操作
+    const setFt = (v) => { V.ft = Math.max(500, Math.min(10000, Math.round((+v || 0) / 100) * 100)); try { localStorage.setItem("heliBriefing.windwin.v1", JSON.stringify({ ft: V.ft })); } catch (e) { /* 保存不可 */ } render(); };
+    $("ftR").addEventListener("input", (e) => setFt(e.target.value));
+    $("ftV").addEventListener("change", (e) => setFt(e.target.value));
+    $("dn").addEventListener("click", () => setFt(V.ft - 100));
+    $("up").addEventListener("click", () => setFt(V.ft + 100));
+    document.querySelectorAll("[data-ft]").forEach((b) => b.addEventListener("click", () => setFt(b.dataset.ft)));
+    const sel = $("tm");
+    sel.innerHTML = D.times.map((t, i) => '<option value="' + i + '"' + (i === V.k ? " selected" : "") + ">" + tTxt(t) + "</option>").join("");
+    sel.addEventListener("change", () => { V.k = +sel.value || 0; render(); });
+    const zoom = (d, x, y) => {
+      const box = $("map"), W = box.clientWidth, H = box.clientHeight, nz = Math.max(6, Math.min(15, V.z + d));
+      if (nz === V.z) return;
+      const px = x == null ? W / 2 : x, py = y == null ? H / 2 : y, f = Math.pow(2, nz - V.z);
+      const wxp = V.cx - W / 2 + px, wyp = V.cy - H / 2 + py;
+      V.cx = wxp * f - px + W / 2; V.cy = wyp * f - py + H / 2; V.z = nz; render();
+    };
+    $("zin").addEventListener("click", () => zoom(1));
+    $("zout").addEventListener("click", () => zoom(-1));
+    $("fit").addEventListener("click", () => { fit(); render(); });
+    const map = $("map");
+    map.addEventListener("wheel", (e) => { e.preventDefault(); const r = map.getBoundingClientRect(); zoom(e.deltaY < 0 ? 1 : -1, e.clientX - r.left, e.clientY - r.top); }, { passive: false });
+    let drag = null;
+    map.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("button")) return;            // 地図上のボタン（＋－全体）はドラッグにしない
+      drag = { x: e.clientX, y: e.clientY, cx: V.cx, cy: V.cy }; map.setPointerCapture(e.pointerId);
+    });
+    map.addEventListener("pointermove", (e) => { if (!drag) return; V.cx = drag.cx - (e.clientX - drag.x); V.cy = drag.cy - (e.clientY - drag.y); render(); });
+    map.addEventListener("pointerup", () => { drag = null; });
+    map.addEventListener("dblclick", (e) => { if (e.target.closest("button")) return; const r = map.getBoundingClientRect(); zoom(1, e.clientX - r.left, e.clientY - r.top); });
+    window.addEventListener("resize", render);
+    fit(); render();
+  }
+
+  function windWinHtml(D) {
+    const css = "*{box-sizing:border-box}html,body{margin:0;height:100%;background:#0b1016;color:#e6edf3;font-family:'Segoe UI','Hiragino Sans','Yu Gothic UI',Meiryo,sans-serif}" +
+      "header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:8px 12px;background:#121a23;border-bottom:2px solid #2a3644}" +
+      "h1{font-size:1.15rem;margin:0 8px 0 0}" +
+      "button,select,input{font:inherit;font-weight:700}button{background:#223041;color:#fff;border:1px solid #3a4a5c;border-radius:7px;padding:5px 11px;cursor:pointer}button:hover{background:#2d4157}" +
+      ".alt{display:flex;align-items:center;gap:6px;background:#0e141b;border:2px solid #ff9f0a;border-radius:9px;padding:4px 10px}" +
+      ".alt input[type=range]{width:260px;accent-color:#ff9f0a}.alt input[type=number]{width:92px;font-size:1.2rem;font-family:Consolas,monospace;text-align:right;border-radius:6px;border:1px solid #556;padding:2px 6px}" +
+      ".pre button{padding:3px 8px;font-size:.85rem}" +
+      ".lg{display:flex;align-items:center;gap:10px;font-size:.85rem}.lg i{display:inline-block;width:13px;height:13px;border-radius:2px;border:1px solid #000;margin-right:4px;vertical-align:-2px}" +
+      "#map{position:absolute;top:var(--hh,96px);left:0;right:0;bottom:0;overflow:hidden;cursor:grab;touch-action:none;background:#1a222c}#map:active{cursor:grabbing}" +
+      "#tiles{position:absolute;inset:0}#ov{position:absolute;inset:0;width:100%;height:100%;z-index:3;pointer-events:none}" +
+      "#ov title{pointer-events:auto}" +
+      "#info{position:absolute;left:10px;bottom:10px;z-index:4;background:rgba(6,9,13,.85);border:1px solid #3a4654;border-radius:7px;padding:5px 10px;font-weight:800}" +
+      "#attr{position:absolute;right:0;bottom:0;z-index:4;background:rgba(255,255,255,.85);color:#222;font-size:11px;padding:2px 6px}#attr a{color:#0645ad}" +
+      ".zm{position:absolute;right:10px;top:10px;z-index:4;display:flex;flex-direction:column;gap:6px}.zm button{font-size:1.1rem;min-width:44px}";
+    const body =
+      "<header><h1>🌬 風マップ　" + esc(D.title) + "</h1>" +
+      '<div class="alt"><b>高度</b><button id="dn" title="100ft 下げる">▼</button><input type="range" id="ftR" min="500" max="10000" step="100">' +
+      '<button id="up" title="100ft 上げる">▲</button><input type="number" id="ftV" min="500" max="10000" step="100"><b>ft</b></div>' +
+      '<span class="pre">' + [1000, 1500, 2000, 2500, 3000, 5000, 7000, 10000].map((v) => '<button data-ft="' + v + '">' + v.toLocaleString() + "</button>").join("") + "</span>" +
+      '<label>予報時刻 <select id="tm"></select></label>' +
+      '<span class="lg"><span><i style="background:#b9f6ca"></i>10kt未満</span><span><i style="background:#34c759"></i>〜' + D.org + 'kt</span><span><i style="background:#ff9f0a"></i>' + D.org + 'kt〜</span>' +
+      '<span><i style="background:#ff3b30"></i>' + D.red + "kt〜</span><span>× 地形より低い</span></span></header>" +
+      '<div id="map"><div id="tiles"></div><svg id="ov"></svg>' +
+      '<div class="zm"><button id="zin">＋</button><button id="zout">－</button><button id="fit" style="font-size:.85rem">全体</button></div>' +
+      '<div id="info"></div><div id="attr">地図：<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">地理院タイル</a>／風：Open-Meteo（気象庁MSM、CC BY 4.0）の予報値。矢印は風の吹いていく向き、数字は風速kt。高度は海面上</div></div>';
+    const fit = "(function(){var h=document.querySelector('header');function s(){document.documentElement.style.setProperty('--hh',h.offsetHeight+'px')}s();window.addEventListener('resize',s)})();";
+    return '<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+      "<title>風マップ（" + esc(D.title) + "）</title><style>" + css + "</style></head><body>" + body +
+      "<script>" + fit + "(" + windViewerMain.toString() + ")(" + JSON.stringify(D).replace(/</g, "\\u003c") + ");<\/script></body></html>";
+  }
+
+  async function openWindWin() {
+    if (!state) return;
+    // ポップアップブロック回避のため、先にウィンドウを開いてから中身を書く
+    const w = window.open("", "heliWindMap", "width=1280,height=880");
+    if (!w) { alert("別ウィンドウを開けませんでした。ブラウザのポップアップの許可を確認してください。"); return; }
+    w.document.open();
+    w.document.write('<!DOCTYPE html><meta charset="UTF-8"><title>風マップ</title><body style="background:#0b1016;color:#fff;font-family:sans-serif;padding:30px">風を読み込み中…</body>');
+    w.document.close();
+    if (!windMap.pts.length || windMap.loading) await loadWindMap(state, !windMap.loading && !windMap.pts.length);
+    while (windMap.loading) await new Promise((r) => setTimeout(r, 200));
+    if (w.closed) return;
+    if (!windMap.pts.length) {
+      w.document.body.textContent = "風を取得できませんでした。" + (windMap.err || "") + "（インターネット接続を確認してください）";
+      return;
+    }
+    w.document.open(); w.document.write(windWinHtml(windWinData())); w.document.close();
+    try { w.focus(); } catch (e) { /* 無視 */ }
+  }
+  if ($("wxWindWin")) $("wxWindWin").addEventListener("click", openWindWin);
+
+  /* ---------- 「💾 設定を保存」（userdata.js へ直接書き込み）---------- */
+  let udDir = null, udSavedAt = "";
+  const idb = (mode, fn) => new Promise((res, rej) => {
+    const rq = indexedDB.open("heliBriefing", 1);
+    rq.onupgradeneeded = () => rq.result.createObjectStore("kv");
+    rq.onerror = () => rej(rq.error);
+    rq.onsuccess = () => {
+      try { const tx = rq.result.transaction("kv", mode), r = fn(tx.objectStore("kv")); tx.oncomplete = () => res(r && r.result); tx.onerror = () => rej(tx.error); }
+      catch (e) { rej(e); }
+    };
+  });
+  const idbGet = (k) => idb("readonly", (s) => s.get(k)).catch(() => null);
+  const idbSet = (k, v) => idb("readwrite", (s) => s.put(v, k)).catch(() => null);
+  const udDirty = () => { try { return localStorage.getItem(UD_DIRTY) === "1"; } catch (e) { return false; } };
+  const udFmt = (iso) => { if (!iso) return "―"; const d = new Date(iso); return isNaN(d) ? iso : d.getFullYear() + "/" + (d.getMonth() + 1) + "/" + d.getDate() + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
+  function udContent() {
+    const data = {};
+    UD_KEYS.forEach((k) => { const v = localStorage.getItem(k); if (v !== null) data[k] = v; });
+    const savedAt = new Date().toISOString();
+    return { savedAt, text: "/* 出動前ブリーフィング　ユーザーデータ（登録地点・場外離着陸場・配信先・燃料・巡航高度などの設定）\n" +
+      " * ソフトの「💾 設定を保存」で自動作成。手で編集しないでください。\n" +
+      " * 保存日時：" + udFmt(savedAt) + "　保存したPC：" + (navigator.platform || "") + " */\n" +
+      "window.HB_USERDATA = " + JSON.stringify({ v: 1, savedAt, data }, null, 1) + ";\n" };
+  }
+  function udSummary() {
+    const j = (k) => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } };
+    const reg = j("heliBriefing.regPoints.v1"), land = j("heliBriefing.landing.v1"), mt = j("heliBriefing.shareMailTo.v1");
+    const n = (a) => (Array.isArray(a) ? a.length : 0);
+    return [
+      ["この端末の登録地点", n(reg) + " 件"],
+      ["場外離着陸場の一覧", land && land.items ? land.items.length + " 件（" + esc(land.file || "") + "）" : "なし"],
+      ["共有メールの配信先", n(mt) + " 件"],
+      ["燃料設定", localStorage.getItem("heliBriefing.fuel.v1") ? "燃料搭載量・単位・燃費・アイドル燃費" : "既定値"],
+      ["巡航高度", fmtNum(cruiseAlt, 0) + "ft"],
+      ["アプローチ動画・風マップの設定", "進入方向・速度・表示の ON／OFF など"],
+      ["送受信（📡）のログインID", (j("hbCloud.lastEmail") || "なし") + "（パスワードは保存しません）"]
+    ];
+  }
+  function udRender(msg, bad) {
+    const btn = $("udBtn");
+    if (btn) { btn.classList.toggle("dirty", udDirty()); btn.title = udDirty() ? "未保存の変更があります。「💾 設定を保存」で保存してください" : "登録地点・設定を、いま開いているソフトのフォルダ（USB・デスクトップなど）に保存"; }
+    if (!$("udDlg") || $("udDlg").classList.contains("hidden")) return;
+    const ok = typeof window.showDirectoryPicker === "function";
+    $("udState").innerHTML =
+      "<tr><th>保存先</th><td>" + (udDir ? "📁 " + esc(udDir.name) + "（userdata.js）" : '<span class="muted">未設定（保存するときに選びます）</span>') + "</td></tr>" +
+      "<tr><th>最後に保存・読み込み</th><td>" + udFmt(localStorage.getItem(UD_SYNC)) + "</td></tr>" +
+      "<tr><th>未保存の変更</th><td>" + (udDirty() ? '<b class="bad">あり（保存してください）</b>' : '<span class="ok-t">なし</span>') + "</td></tr>" +
+      "<tr><th>フォルダの userdata.js</th><td>" + (udSavedAt ? udFmt(udSavedAt) + " に保存しました" : UD_FILE ? udFmt(UD_FILE.savedAt) + " に保存されたもの" + (udAppliedAt ? "（起動時に読み込みました）" : "") : '<span class="muted">なし（まだ保存されていません）</span>') + "</td></tr>";
+    $("udItems").innerHTML = udSummary().map((r) => "<tr><th>" + r[0] + "</th><td>" + r[1] + "</td></tr>").join("");
+    $("udMsg").innerHTML = msg ? '<div class="' + (bad ? "ud-err" : "ud-ok") + '">' + msg + "</div>" : "";
+    $("udSave").disabled = !ok; $("udPick").disabled = !ok;
+    $("udNoApi").classList.toggle("hidden", ok);
+  }
+  window.__udDirtyHook = () => udRender();
+  async function udOpen() {
+    if (!udDir) { const h = await idbGet("udDir"); if (h) udDir = h; }
+    $("udDlg").classList.remove("hidden"); udRender();
+  }
+  // いま開いているソフトのフォルダ名
+  function udHere() { const a = decodeURIComponent(location.pathname).split("/"); return a.length > 1 ? a[a.length - 2] : ""; }
+  // 選んだフォルダが、いま開いているフォルダと違いそうなら理由を返す（フォルダ名・userdata.js の保存日時で判断）
+  async function udOtherFolder(dir) {
+    const here = udHere();
+    if (here && dir.name !== here) return "フォルダ名が違います";
+    const expect = udSavedAt || (UD_FILE && UD_FILE.savedAt) || "";
+    let found = "";
+    try { const f = await (await dir.getFileHandle("userdata.js")).getFile(); const m = (await f.text()).match(/"savedAt":\s*"([^"]+)"/); found = m ? m[1] : "?"; } catch (e) { found = ""; }
+    if (found !== expect) return expect ? (found ? "保存されている設定の日時が違います" : "このフォルダには保存した設定がありません") : "このフォルダには別に保存した設定があります";
+    return "";
+  }
+  let udPending = null;
+  async function udSave(pickNew, force) {
+    let dir = force ? udPending : pickNew ? null : udDir || await idbGet("udDir");
+    try {
+      if (dir) {
+        let perm = "prompt";
+        try { perm = await dir.queryPermission({ mode: "readwrite" }); if (perm !== "granted") perm = await dir.requestPermission({ mode: "readwrite" }); } catch (e) { perm = "denied"; }
+        if (perm !== "granted") dir = null;
+      }
+      if (!dir) {
+        udRender("フォルダを選ぶ画面で、<b>いま開いているこのソフトのフォルダ「" + esc(udHere()) + "」（index.html がある所）</b>を選んでください。");
+        dir = await window.showDirectoryPicker({ id: "heliBriefing", mode: "readwrite" });
+      }
+      let isApp = true;
+      try { await dir.getFileHandle("index.html"); await dir.getFileHandle("app.js"); } catch (e) { isApp = false; }
+      if (!isApp) { udRender("選んだフォルダ「" + esc(dir.name) + "」にはこのソフト（index.html・app.js）がありません。<br>いま開いているソフトのフォルダ「" + esc(udHere()) + "」（index.html がある所）を選び直してください。", true); return; }
+      if (!force) {
+        const why = await udOtherFolder(dir);
+        if (why) {
+          udPending = dir;
+          udRender("⚠ 選んだフォルダ「" + esc(dir.name) + "」は、いま開いているソフトのフォルダ「" + esc(udHere()) + "」と違うようです（" + why + "）。<br>" +
+            "デスクトップにコピーしたフォルダから開いているのに USB のフォルダを選んだ（またはその逆）などのときは、「📁 保存先を選び直して保存」で開いているフォルダを選んでください。<br>" +
+            '<button type="button" class="btn" id="udForce">それでも「' + esc(dir.name) + '」に保存する</button>', true);
+          const fb = $("udForce"); if (fb) fb.onclick = () => udSave(false, true);
+          return;
+        }
+      }
+      const c = udContent(), fh = await dir.getFileHandle("userdata.js", { create: true }), w = await fh.createWritable();
+      await w.write(c.text); await w.close();
+      udDir = dir; udSavedAt = c.savedAt; idbSet("udDir", dir);
+      localStorage.setItem(UD_SYNC, c.savedAt); localStorage.setItem(UD_DIRTY, "0");
+      udRender("✔ 保存しました：📁 " + esc(dir.name) + " ／ userdata.js（" + udFmt(c.savedAt) + "）<br>このフォルダのソフトを開くと（別のPCでも）自動で読み込まれます。");
+      toast("設定を保存しました（📁 " + dir.name + " ／ userdata.js）");
+    } catch (e) {
+      if (e && e.name === "AbortError") { udRender("フォルダの選択を取り消しました。保存はしていません。"); return; }
+      udDir = null;
+      udRender("保存できませんでした（" + esc((e && e.message) || String(e)) + "）。<br>USBを差し替えた・デスクトップのフォルダから開いた場合などは「📁 保存先を選び直して保存」を押してください。", true);
+    }
+  }
+  function udDownload() {
+    const c = udContent(), a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([c.text], { type: "text/javascript" })); a.download = "userdata.js";
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+    udRender("userdata.js を「ダウンロード」フォルダに書き出しました。<b>いま開いているソフトのフォルダへ移して上書き</b>してください。");
+  }
+  (function udInit() {
+    if (!$("udDlg")) return;
+    $("udBtn").addEventListener("click", udOpen);
+    $("udClose").addEventListener("click", () => $("udDlg").classList.add("hidden"));
+    $("udSave").addEventListener("click", () => udSave(false));
+    $("udPick").addEventListener("click", () => udSave(true));
+    $("udDl").addEventListener("click", udDownload);
+    udRender();
+    if (udAppliedAt) setTimeout(() => toast("保存した設定（" + udFmt(udAppliedAt) + " 保存）を読み込みました"), 600);
+    // 未保存の変更があるまま閉じようとしたら確認（PCのみ）
+    window.addEventListener("beforeunload", (e) => {
+      if (document.documentElement.dataset.build === "ipad" || IS_TOUCH || !udDirty() || typeof window.showDirectoryPicker !== "function") return;
+      e.preventDefault(); e.returnValue = "";
+    });
+  })();
+
+
   // 風を表示する地点：救助現場（site）・搬送先（hosp）
   const WIND_PT = {
     site: { box: "siteWind", prop: "wind", word: "現場", head: "#ff8f87" },
@@ -3177,26 +4185,16 @@
     const row = (label, body, src) => '<div class="wind-row"><div class="wind-l">' + label + '</div><div class="wind-b">' + body +
       '<div class="wind-src">' + src + "</div></div></div>";
     let h = head;
-    // 地上（アメダス実測）
-    if (w.am.ok) {
-      const a = w.am.r;
-      h += row("地上（実測）", val(a.dir, a.kt, a.calm),
-        "気象庁アメダス「" + esc(a.st.name) + "」観測 " + a.time + "（" + K.word + "から " + fmtBrg(bearing(P, a.st)) + " " + fmtNum(a.st.km / KM_PER_NM, 1) + "NM・観測点標高 " + ft(a.st.alt) + "ft）");
-    } else h += row("地上（実測）", '<span class="muted">取得不可</span>', "気象庁アメダス（" + esc(w.am.e) + "）");
+    // 上空100ft（対地）のみ表示：気象庁MSMの予報を地表10mの風と下層の気圧面から内挿
+    const AGL_FT = 100;
     if (w.ms.ok) {
       const m = w.ms.r, tm = pad2((m.time.getUTCHours() + 9) % 24) + ":00";
-      const src = (alt) => "Open-Meteo（気象庁メソモデルMSM）" + tm + "の予報値" + (alt ? "・" + alt : "");
-      if (m.sfc) h += row(K.word + " 地上付近（予報）", val(m.sfc.dir, m.sfc.kt), src("地上10m"));
-      const g = w.siteElevM() !== null ? w.siteElevM() : m.ground;   // 地点の標高（国土地理院の標高を優先）
-      const msl = (1500 / FT_PER_M) < g ? { below: true } : m.at(1500 / FT_PER_M);   // 現場の地表より低い場合
-      h += row("1500ft MSL（予報）", msl && msl.below ? '<span class="muted">' + K.word + "の地表より下（" + K.word + "標高 " + ft(g) + "ft）</span>" : msl ? val(msl.dir, msl.kt) : "―",
-        src("海面上1500ft"));
-      const agl = m.at(g + 1500 / FT_PER_M);
-      h += row(K.word + "上空 1500ft AGL（予報）", agl && !agl.below ? val(agl.dir, agl.kt) : "―",
-        src(K.word + "標高 " + ft(g) + "ft＋1500ft＝" + ft(g + 1500 / FT_PER_M) + "ft MSL"));
-    } else h += row("上空（予報）", '<span class="muted">取得不可</span>', "Open-Meteo（" + esc(w.ms.e) + "）");
+      const agl = m.at(m.ground + AGL_FT / FT_PER_M);            // モデルの地表＋100ft
+      h += row(K.word + "上空 " + AGL_FT + "ft（予報）", agl && !agl.below ? val(agl.dir, agl.kt) : "―",
+        "Open-Meteo（気象庁メソモデルMSM）" + tm + "の予報値・地表から" + AGL_FT + "ft");
+    } else h += row(K.word + "上空 " + AGL_FT + "ft（予報）", '<span class="muted">取得不可</span>', "Open-Meteo（" + esc(w.ms.e) + "）");
     h += '<div class="wind-note">風向は風が吹いてくる方位（真方位）。矢印は風の流れる向き。予報値はモデルの推定で、山岳地形の局地的な風は再現されません。' +
-      "出典：気象庁アメダス／Open-Meteo（気象庁MSM、CC BY 4.0）</div>";
+      "出典：Open-Meteo（気象庁MSM、CC BY 4.0）</div>";
     box.innerHTML = h;
   }
 
@@ -3280,7 +4278,7 @@
     });
     const fly = D.l1 + (D.hosp ? D.l2 : 0) + D.l3;
     let sum2 = "";
-    const sum = "飛行 <b>" + fly + "分</b>　＋　救助活動 <b>" + rescue + "分</b>" + (D.hosp ? "　＋　引継 <b>" + D.hand + "分</b>" + (hr < 1 && D.hand > 0 ? '<small class="tl-idle">（アイドル：燃料は飛行 ' + handFuel + "分ぶん）</small>" : "") : "") +
+    const sum = "飛行 <b>" + fly + "分</b>" + (D.flyNote ? '<small class="tl-idle">（' + D.flyNote + "）</small>" : "") + "　＋　救助活動 <b>" + rescue + "分</b>" + (D.hosp ? "　＋　引継 <b>" + D.hand + "分</b>" + (hr < 1 && D.hand > 0 ? '<small class="tl-idle">（アイドル：燃料は飛行 ' + handFuel + "分ぶん）</small>" : "") : "") +
       "　＝　<b>" + Math.ceil(used) + "分</b>（燃料での飛行可能時間 " + limit + "分" + (rsv > 0 ? "＋予備 " + rsv + "分" : "") + "）" +
       "";
     // 残飛行時間：燃料限界まで（予備燃料を残す）／予備燃料を含めた燃料切れまで。マイナスは不足
@@ -3304,13 +4302,14 @@
   function renderTimeline(st) {
     if (!st) return;
     if (!$("tlDep").value) $("tlDep").value = nowHHMM();
+    st.wl = legWindCalc(st);
     const P = planTimes(st), spd = P.spd;
     const fl = P.legs;
     const hosp = !!st.hosp;
     $("tlHandCtrl").classList.toggle("hidden", !hosp);
     if ($("tlIdleNote")) $("tlIdleNote").textContent = idleNote();
     const V = tlView({ l1: fl[0].min, l2: hosp ? fl[1].min : 0, l3: hosp ? fl[2].min : fl[1].min, hosp, act: P.act, off: tlRescueOff,
-      hand: tlHand, hr: P.hr, limit: P.limit, rsv: P.rsv, dep: $("tlDep").value || nowHHMM(), lpm: LPM(), fu: fuelULabel(), bw: $("tlBar").clientWidth || 800 });
+      hand: tlHand, hr: P.hr, limit: P.limit, rsv: P.rsv, flyNote: P.wind ? "風込み・巡航 " + fmtNum(cruiseAlt, 0) + "ft" : "無風", dep: $("tlDep").value || nowHHMM(), lpm: LPM(), fu: fuelULabel(), bw: $("tlBar").clientWidth || 800 });
     $("tlRescue").textContent = V.rescue + "分";
     $("tlRescueSub").innerHTML = V.sub;
     $("tlHand").textContent = tlHand + "分";
@@ -3489,7 +4488,7 @@
     const hrOf = () => (F && F.idleL ? F.idleL / F.burnL : (D.hr == null ? 1 : D.hr));
     function render() {
       const act = actOf();
-      const V = tlView({ l1: D.l1, l2: D.l2, l3: D.l3, hosp: D.hosp, act, off, hand, hr: hrOf(), limit: limitOf(), rsv: F ? F.rsv : (D.rsv || 0), dep: $("tlDep").value || now(), lpm: lpmOf(), fu: F ? UL[F.unit] : "ℓ", bw: $("tlBar").clientWidth || 800 });
+      const V = tlView({ l1: D.l1, l2: D.l2, l3: D.l3, hosp: D.hosp, act, off, hand, hr: hrOf(), flyNote: D.flyNote || "", limit: limitOf(), rsv: F ? F.rsv : (D.rsv || 0), dep: $("tlDep").value || now(), lpm: lpmOf(), fu: F ? UL[F.unit] : "ℓ", bw: $("tlBar").clientWidth || 800 });
       $("tlHandCtrl").classList.toggle("hidden", !D.hosp);
       $("tlRescue").textContent = V.rescue + "分"; $("tlRescueSub").innerHTML = V.sub; $("tlHand").textContent = hand + "分";
       $("tlBar").innerHTML = V.bar; $("tlAxis").style.height = V.axisH + "px"; $("tlAxis").innerHTML = V.axis; $("tlSum").innerHTML = V.sum;
@@ -3642,7 +4641,7 @@
         fly: fl.reduce((a, f) => a + f.min, 0), limit: P.limit, baseLimit: P.baseLimit, rsv: P.rsv, off: tlRescueOff, hand: tlHand,
         dep: $("tlDep").value || nowHHMM(), lpm: LPM(), fu: fuelULabel(), caution: +CFG.activityCautionMin || 15,
         fuel: { L: fuel.L, burnL: fuel.burnL, unit: fuel.unit, rsv: fuelRsv(), dens: FUEL_UNITS.kg.perL(), idleL: idleL() },
-        act0: P.act, hr: P.hr,
+        act0: P.act, hr: P.hr, flyNote: P.wind ? "風込み・巡航 " + fmtNum(cruiseAlt, 0) + "ft" : "無風",
         kml, kmlName: "briefing_" + ts + (hosp ? "_3pt" : "_direct") + ".kml"
       };
       const tl = $("tlCard").cloneNode(true);
