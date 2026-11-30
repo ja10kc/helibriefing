@@ -804,3 +804,9 @@ html.touch .wm-box input[type=range]{width:160px}
 /* 送受信（📡 Firebase） */
 .btn.send{background:#0f3a4a;border-color:var(--cyan);color:#fff}
 .btn.cloud-chip{padding:8px 14px;white-space:nowrap;background:var(--panel2)}
+/* 片道（帰投しない） */
+.oneway-banner{margin:0 0 12px;padding:12px 18px;border:3px solid var(--orange,#ff9f0a);border-radius:12px;background:#3a2a0a;color:#ffd08a;font-size:1.15rem;font-weight:800}
+.oneway-banner small{display:block;font-size:.85rem;font-weight:600;color:#f2d9b0;margin-top:2px}
+.ret-none{color:#ffb340;font-weight:700}
+.tl-oneway{margin-top:6px;color:#ffb340;font-weight:800}
+@media print{.oneway-banner{background:#fff;color:#000;border-color:#000}}

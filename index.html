@@ -99,7 +99,8 @@
       <div class="ret-row hidden" id="retRow">
         <span class="ret-l">帰投先：</span>
         <label class="chk"><input type="radio" name="retMode" value="base" checked> <span id="retBaseName">拠点</span>に戻る</label>
-        <label class="chk"><input type="radio" name="retMode" value="dep"> 出発地に戻る</label>
+        <label class="chk" id="retDepLbl"><input type="radio" name="retMode" value="dep"> 出発地に戻る</label>
+        <label class="chk ret-none" title="搬送先（なければ救助現場の欄の地点）で終了。帰投の飛行・燃料を計算に含めません"><input type="radio" name="retMode" value="none"> 帰投しない（片道）</label>
       </div>
     </div>
 
@@ -139,6 +140,7 @@
 
   <!-- ================= 結果 ================= -->
   <section id="results" class="hidden">
+    <div class="oneway-banner hidden" id="oneWayBanner"></div>
 
     <div class="toolbar">
       <button type="button" class="btn kml" id="kmlBtn">🌏 Google Earth Pro 用 KML をダウンロード</button>
@@ -219,7 +221,7 @@
           <div class="tl-cv"><input type="time" id="tlDep" step="60"><button type="button" class="btn mini" id="tlNow">今</button></div>
         </div>
         <div class="tl-c tl-c-site">
-          <div class="tl-cl">救助活動時間 <span class="tl-sub" id="tlRescueSub"></span></div>
+          <div class="tl-cl"><span id="tlRescueLbl">救助活動時間</span> <span class="tl-sub" id="tlRescueSub"></span></div>
           <div class="tl-cv">
             <button type="button" class="btn act-btn tl-btn" data-tl="rescue" data-d="-5">−5分</button>
             <button type="button" class="btn act-btn tl-btn" data-tl="rescue" data-d="-1">−1分</button>
