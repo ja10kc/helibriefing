@@ -810,3 +810,5 @@ html.touch .wm-box input[type=range]{width:160px}
 .ret-none{color:#ffb340;font-weight:700}
 .tl-oneway{margin-top:6px;color:#ffb340;font-weight:800}
 @media print{.oneway-banner{background:#fff;color:#000;border-color:#000}}
+/* 到着後の余裕時間（帰投しない＋搬送先なし）は自動計算のみ：＋−ボタンを出さない */
+.tl-c-site.arrive .tl-btn{display:none}
