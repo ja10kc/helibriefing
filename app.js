@@ -163,6 +163,7 @@
   }
   const fmtDD = (lat, lon) => lat.toFixed(6) + ", " + lon.toFixed(6);
   const fmtBrg = (b) => String(Math.round(b) % 360).padStart(3, "0") + "°";
+  const magOf = (t) => ((t - CFG.magneticVariation) % 360 + 360) % 360;   // 真方位 → 磁方位（航空機の進む方向はすべて磁方位で表示。12/1）
   const fmtNum = (v, d) => v.toLocaleString("ja-JP", { minimumFractionDigits: d, maximumFractionDigits: d });
 
   /* ------------------------------------------------------------------
@@ -884,7 +885,8 @@
   let state = null;
   let runSeq = 0;
 
-  async function run() {
+  async function run(opt) {
+    if (!(opt && opt.keepOff)) tlRescueOff = 0;   // 実行のたびに救助活動時間の増減を0に（残りの時間をすべて救助活動に）
     const s = parseCoord($("siteInput").value);
     const h = parseCoord($("hospInput").value);
     if (s.empty) { toast("救助現場の座標を入力してください", true); $("siteInput").focus(); return; }
@@ -1007,7 +1009,7 @@
 
     $("footNote").innerHTML =
       "作成 " + st.time.toLocaleString("ja-JP") + "　｜　距離・方位は大圏（球面）計算による直線値、方位は出発点での初期真方位。" +
-      "磁方位は偏差 " + Math.abs(CFG.magneticVariation) + "°" + (CFG.magneticVariation < 0 ? "W" : "E") + " による参考値。" +
+      "磁方位は偏差 " + Math.abs(CFG.magneticVariation) + "°" + (CFG.magneticVariation < 0 ? "W" : "E") + " で真方位から換算。" +
       "標高は国土地理院 標高API" + (st.elev.site && st.elev.site.ok && st.elev.site.src ? "（現場データ源：" + esc(st.elev.site.src) + "）" : "") +
       "。実際の飛行経路・高度は地形・気象・空域を考慮して機長が判断すること。";
   }
@@ -1015,7 +1017,12 @@
   /* 区間カード・合計・ナビゲーションログ・活動時間・タイムライン（所要時間に関わる表示） */
   function renderTimes(st) {
     st.wl = legWindCalc(st);                     // 巡航高度の風（無ければ null＝無風）
-    const PW = planTimes(st);
+    let PW = planTimes(st);
+    // 救助活動時間を実行時の残り時間で固定（風が届いたら一度だけ風込みで計算し直す）
+    if (!PW.arrive && (typeof st.actRun !== "number" || (st.wl && !st.actRunWind))) {
+      st.actRun = PW.remain; st.actRunWind = !!st.wl;
+      PW = planTimes(st);
+    }
     // 区間カード
     const wrap = $("legs");
     wrap.innerHTML = "";
@@ -1033,8 +1040,8 @@
         '<div class="leg-grid">' +
           '<div class="kv"><div class="k">' + (hasWp ? "経由地経由の距離" : "直線距離") + '</div><div class="v">' + fmtNum(l.nm, 1) + "<small>NM</small></div>" +
             '<div class="v2">' + fmtNum(l.km, 1) + " km" + (hasWp ? "（直行 " + fmtNum(l.direct / KM_PER_NM, 1) + " NM）" : "") + "</div></div>" +
-          '<div class="kv brg"><div class="k">' + (hasWp ? "第1レグ 真方位" : "真方位 (TRUE)") + '</div><div class="v">' + fmtBrg(l.brg) + "</div>" +
-            '<div class="v2">磁方位 参考 ' + fmtBrg(mag) + " M</div></div>" +
+          '<div class="kv brg"><div class="k">' + (hasWp ? "第1レグ 磁方位" : "磁方位 (MAG)") + '</div><div class="v">' + fmtBrg(mag) + "<small>M</small></div>" +
+            '<div class="v2">真方位 ' + fmtBrg(l.brg) + " T</div></div>" +   // 12/1 磁方位を主に表示
           '<div class="kv ete"><div class="k">所要時間 目安（' + CFG.cruiseSpeedKt + "kt・" + (w ? "風込み " + fmtNum(cruiseAlt, 0) + "ft" : "無風") + "）</div>" +
             '<div class="v ete-v"><span class="ete-n' + (adj ? " on" : "") + '">' + ete + "<small>分</small></span>" +
               '<span class="ete-btns"><button type="button" class="btn ete-btn" data-leg="' + l.cls + '" data-d="1" title="1分増やす" aria-label="1分増やす">△</button>' +
@@ -1211,18 +1218,22 @@
     // 引継ぎ中の燃料は飛行分に換算し、1分単位に切り上げ（安全側。帰投完了と燃料限界の位置がずれないようにする）
     // 帰投しない＋搬送先なし（空輸など）：到着後の余裕時間＝いま設定している燃料・風込みの飛行時間で、予備燃料を使う前まで（12/1 ユーザー指定）
     const arrive = !!(st.oneWay && !st.hosp), flyNow = wl ? flyW : target;
-    const act = arrive ? Math.floor(limit - flyNow + 1e-9)
-      : baseLimit - flyBase + actAdj - (st.hosp ? Math.ceil(HAND_DEF * handRate0() - 1e-9) : 0);
+    // 12/1 ユーザー指定：実行したときは、往路・搬送・引継ぎ・帰投（いまの燃料・風込み）を除いた残りの時間をすべて救助活動時間にする
+    //   → renderTimes で st.actRun に固定（実行後に燃料・高度・引継ぎを変えても救助活動時間は変えない＝11/28・11/29 の決まり）
     const hr = handRate();                            // 引継ぎ1分の燃料（飛行分換算）
-    return { legs, flyBase, arrive, fly: flyNow, wind: !!wl, alt: cruiseAlt, hand, hr, handF: Math.ceil(hand * hr - 1e-9), limit, baseLimit, endu, rsv, act, spd };
+    const remain = Math.floor(limit - flyNow - (st.hosp ? Math.ceil(hand * hr - 1e-9) : 0) + 1e-9);
+    const act = arrive ? Math.floor(limit - flyNow + 1e-9)
+      : typeof st.actRun === "number" ? st.actRun
+      : baseLimit - flyBase + actAdj - (st.hosp ? Math.ceil(HAND_DEF * handRate0() - 1e-9) : 0);
+    return { legs, flyBase, arrive, remain, fly: flyNow, wind: !!wl, alt: cruiseAlt, hand, hr, handF: Math.ceil(hand * hr - 1e-9), limit, baseLimit, endu, rsv, act, spd };
   }
 
   /* ---------- 巡航高度と風（気象庁MSM）による所要時間 ----------
-   *  巡航高度（既定 1,500ft、1,000〜3,000ft、500ft ごと）の風を経路上に約2NMごとに求め、
+   *  巡航高度（既定 1,500ft、1,000〜5,000ft、500ft ごと）の風を経路上に約2NMごとに求め、
    *  対気速度（cruiseSpeedKt）＋風 → 対地速度（横風の修正角を含む）で各区間の所要時間を計算する。
-   *  救助活動時間は無風の時間で計算したまま変えない（風の影響は全行程の時間・残飛行時間・燃料限界の時刻に出る）。
+   *  救助活動時間は実行時（風が届いたとき）の残り時間で固定し、その後は変えない（高度を変えた影響は全行程の時間・残飛行時間・燃料限界の時刻に出る）。
    *  ルート図の風マップの高度もこの巡航高度に連動する。 */
-  const ALT_KEY = "heliBriefing.cruiseAlt.v1", ALT_MIN = 1000, ALT_MAX = 3000, ALT_STEP = 500;
+  const ALT_KEY = "heliBriefing.cruiseAlt.v1", ALT_MIN = 1000, ALT_MAX = 5000, ALT_STEP = 500;   // 12/1 上限 3000→5000ft
   const altClamp = (v) => Math.max(ALT_MIN, Math.min(ALT_MAX, Math.round((+v || 1500) / ALT_STEP) * ALT_STEP));
   let cruiseAlt = (() => { try { return altClamp(JSON.parse(localStorage.getItem(ALT_KEY) || "{}").ft || CFG.cruiseAltFt || 1500); } catch (e) { return 1500; } })();
   function altCtlHtml() {
@@ -1374,8 +1385,8 @@
     const st = state, spd = CFG.cruiseSpeedKt, wl = st.wl;
     let cumNm = 0, cumMin = 0, n = 0;
     let h = '<tr><th>No</th><th class="l">区間</th><th class="l">FROM</th><th class="l">TO</th><th>真方位</th><th>磁方位</th>' +
-      "<th>予報風</th><th>対地速度</th><th>機首方位 真</th>" +
-      "<th>距離 NM</th><th>累計 NM</th><th class=\"sub\">距離 km</th><th>所要 分</th><th>累計 分</th><th>TO 標高 ft</th><th class=\"l\">通過空域（参考）</th></tr>";
+      "<th>予報風</th><th>対地速度</th><th>機首方位 磁</th>" +
+      "<th>距離 NM</th><th>累計 NM</th><th class=\"sub\">距離 km</th><th>所要 分</th><th>累計 分</th><th>TO 標高 ft</th></tr>";   // 通過空域の列は削除（12/1）
     st.legs.forEach((l) => {
       l.segs.forEach((g, i) => {
         n++;
@@ -1385,30 +1396,29 @@
         const mag = (g.brg - CFG.magneticVariation + 360) % 360;
         h += '<tr class="sec ' + l.cls + '"><td>' + n + '</td><td class="l">' + (i === 0 ? esc(l.title) : "") + "</td>" +
           '<td class="l">' + esc(g.from.name) + '</td><td class="l">' + esc(g.to.name) + "</td>" +
-          '<td class="brg">' + fmtBrg(g.brg) + "</td><td>" + fmtBrg(mag) + "</td>" +
-          (ws ? "<td>" + fmtBrg(ws.wdir) + "/" + Math.round(ws.wkt) + "</td><td>" + Math.round(ws.gs) + "kt</td><td>" + fmtBrg(ws.th) + "</td>"
-              : '<td class="muted">―</td><td>' + spd + "kt</td><td>" + fmtBrg(g.brg) + "</td>") +
+          "<td>" + fmtBrg(g.brg) + '</td><td class="brg">' + fmtBrg(mag) + "</td>" +   // 磁方位を黄色（12/1）
+          (ws ? "<td>" + fmtBrg(ws.wdir) + "/" + Math.round(ws.wkt) + "</td><td>" + Math.round(ws.gs) + "kt</td><td>" + fmtBrg(magOf(ws.th)) + "</td>"
+              : '<td class="muted">―</td><td>' + spd + "kt</td><td>" + fmtBrg(magOf(g.brg)) + "</td>") +
           '<td class="nm">' + fmtNum(g.nm, 1) + '</td><td class="nm">' + fmtNum(cumNm, 1) + '</td><td class="sub">' + fmtNum(g.km, 1) + "</td>" +
           "<td>" + min.toFixed(1) + "</td><td>" + cumMin.toFixed(1) + "</td>" +
-          '<td class="nm">' + ((elevOf(g.to) && elevOf(g.to).ok) ? fmtNum(elevOf(g.to).m * FT_PER_M, 0) + ' <span class="sub">(' + fmtNum(elevOf(g.to).m, 0) + " m)</span>" : "―") + "</td>" +
-          '<td class="l as-cell">' + asCellHtml(g) + "</td></tr>";
+          '<td class="nm">' + ((elevOf(g.to) && elevOf(g.to).ok) ? fmtNum(elevOf(g.to).m * FT_PER_M, 0) + ' <span class="sub">(' + fmtNum(elevOf(g.to).m, 0) + " m)</span>" : "―") + "</td></tr>";
       });
       const tl = tol(l.cls);
       if (tl.min) {
         cumMin += tl.min;
         const where = (tl.to ? esc(l.from.name) + "で離陸" + tl.to + "分" : "") + (tl.to && tl.ld ? "　" : "") + (tl.ld ? esc(l.to.name) + "で着陸" + tl.ld + "分" : "");
         h += '<tr class="sec tol ' + l.cls + '"><td></td><td class="l"></td><td class="l" colspan="10">＋ ' + where + "</td>" +
-          "<td>" + tl.min.toFixed(1) + "</td><td>" + cumMin.toFixed(1) + '</td><td></td><td class="l"></td></tr>';
+          "<td>" + tl.min.toFixed(1) + "</td><td>" + cumMin.toFixed(1) + "</td><td></td></tr>";
       }
       const la = legAdj[l.cls] || 0;
       if (la) {
         cumMin += la;
         h += '<tr class="sec tol ' + l.cls + '"><td></td><td class="l"></td><td class="l" colspan="10">' + (la > 0 ? "＋" : "−") + " 所要時間の補正（区間カードの△▽）</td>" +
-          "<td>" + (la > 0 ? "+" : "−") + Math.abs(la).toFixed(1) + "</td><td>" + cumMin.toFixed(1) + '</td><td></td><td class="l"></td></tr>';
+          "<td>" + (la > 0 ? "+" : "−") + Math.abs(la).toFixed(1) + "</td><td>" + cumMin.toFixed(1) + "</td><td></td></tr>";
       }
     });
     h += '<tr class="tot"><td></td><td class="l" colspan="8">合計（' + spd + "kt・" + (wl ? "風込み " + fmtNum(cruiseAlt, 0) + "ft・MSM予報" : windStatusTxt().replace("で計算", "")) + (TO_MIN() + LD_MIN() ? "＋離着陸" : "") + "）</td><td class=\"nm\">" + fmtNum(cumNm, 1) +
-      '</td><td></td><td class="sub">' + fmtNum(cumNm * KM_PER_NM, 1) + "</td><td></td><td>" + cumMin.toFixed(1) + "</td><td></td><td></td></tr>";
+      '</td><td></td><td class="sub">' + fmtNum(cumNm * KM_PER_NM, 1) + "</td><td></td><td>" + cumMin.toFixed(1) + "</td><td></td></tr>";
     $("navlog").innerHTML = h;
   }
 
@@ -1740,7 +1750,7 @@
       const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
       const nx = -(b.y - a.y) / len * 24, ny = (b.x - a.x) / len * 24;
       if (len > 110) g += '<text x="' + (mx + nx) + '" y="' + (my + ny + 5) + '" fill="' + col + '" font-size="16" font-weight="800" text-anchor="middle" ' +
-           'font-family="Consolas,monospace" ' + halo + ">" + "①②③".charAt(l.no - 1) + " " + fmtBrg(sg.brg) + " " + fmtNum(sg.nm, 1) + "NM</text>";
+           'font-family="Consolas,monospace" ' + halo + ">" + "①②③".charAt(l.no - 1) + " " + fmtBrg(magOf(sg.brg)) + "M " + fmtNum(sg.nm, 1) + "NM</text>";   // 12/1 磁方位
     }));
 
     // 地点
@@ -1992,7 +2002,7 @@
       .replace(/[✈✚⚠]/g, "").replace(/[^\u0000-￿]/g, "");
   }
   function tsText(d) { return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()); }
-  function legLabel(l) { return "区間" + l.no + " " + kmlSafe(shortName(l.from.name)) + "→" + kmlSafe(shortName(l.to.name)) + " " + (l.segs.length > 1 ? "経由" + (l.segs.length - 1) + "点" : fmtBrg(l.brg)) + " " + l.nm.toFixed(1) + "NM"; }
+  function legLabel(l) { return "区間" + l.no + " " + kmlSafe(shortName(l.from.name)) + "→" + kmlSafe(shortName(l.to.name)) + " " + (l.segs.length > 1 ? "経由" + (l.segs.length - 1) + "点" : fmtBrg(magOf(l.brg)) + "M") + " " + l.nm.toFixed(1) + "NM"; }
   function interp(a, b, alt1, alt2, n) {
     const out = [];
     for (let i = 0; i <= n; i++) {
@@ -2025,8 +2035,8 @@
   function legHtml(l) {
     return "<b>" + esc(l.title) + "</b><br>" + l.pts.map((p) => esc(p.name)).join(" → ") + "<br>" +
       "距離 " + fmtNum(l.nm, 1) + " NM（" + fmtNum(l.km, 1) + " km）" +
-      (l.segs.length > 1 ? l.segs.map((g) => "<br>　" + esc(g.from.name) + "→" + esc(g.to.name) + "　" + fmtBrg(g.brg) + "　" + g.nm.toFixed(1) + " NM").join("")
-                         : "<br>真方位 " + fmtBrg(l.brg));
+      (l.segs.length > 1 ? l.segs.map((g) => "<br>　" + esc(g.from.name) + "→" + esc(g.to.name) + "　" + fmtBrg(magOf(g.brg)) + "M　" + g.nm.toFixed(1) + " NM").join("")
+                         : "<br>磁方位 " + fmtBrg(magOf(l.brg)) + "M（真方位 " + fmtBrg(l.brg) + "）");
   }
   function summaryHtml(st) {
     let h = "<b>" + (st.hosp ? "3地点周回モード" : "現場直行モード") + "</b><br>救助現場 " + fmtDMS(st.site.lat, st.site.lon) +
@@ -2808,22 +2818,86 @@
    *  データ：MET Norway（api.met.no tafmetar、CC BY 4.0）
    *  ※aviationweather.gov は他ページからの読込（CORS）不可のため使用しない
    * ------------------------------------------------------------------ */
+  // METAR を発表する全国の空港（12/1 全国に拡大。自衛隊・米軍の専用飛行場は除く。民間と共用の空港は残す。座標は空港の代表点・約0.01°）
   const WX_STATIONS = (CFG.wxStations && CFG.wxStations.length) ? CFG.wxStations : [
-    { id: "RJFR", name: "北九州空港",   lat: 33.846, lon: 131.035 },
-    { id: "RJFF", name: "福岡空港",     lat: 33.584, lon: 130.452 },
+    { id: "RJFR", name: "北九州空港", lat: 33.846, lon: 131.035 },
+    { id: "RJFF", name: "福岡空港", lat: 33.584, lon: 130.452 },
     { id: "RJDC", name: "山口宇部空港", lat: 33.930, lon: 131.279 },
-    { id: "RJFS", name: "佐賀空港",     lat: 33.150, lon: 130.302 },
-    { id: "RJFO", name: "大分空港",     lat: 33.479, lon: 131.737 },
-    { id: "RJFU", name: "長崎空港",     lat: 32.917, lon: 129.914 },
-    { id: "RJFT", name: "熊本空港",     lat: 32.837, lon: 130.855 },
-    { id: "RJOI", name: "岩国飛行場",   lat: 34.144, lon: 132.236 },
-    { id: "RJDB", name: "壱岐空港",     lat: 33.749, lon: 129.785 },
-    { id: "RJDT", name: "対馬空港",     lat: 34.288, lon: 129.325 },
-    { id: "RJOA", name: "広島空港",     lat: 34.436, lon: 132.919 },
-    { id: "RJFM", name: "宮崎空港",     lat: 31.877, lon: 131.449 },
-    { id: "RJFK", name: "鹿児島空港",   lat: 31.803, lon: 130.719 },
-    { id: "RJFE", name: "福江空港",     lat: 32.666, lon: 128.833 },
-    { id: "RJOB", name: "岡山空港",     lat: 34.757, lon: 133.855 }
+    { id: "RJOW", name: "石見空港", lat: 34.676, lon: 131.790 },
+    { id: "RJFS", name: "佐賀空港", lat: 33.150, lon: 130.302 },
+    { id: "RJFO", name: "大分空港", lat: 33.479, lon: 131.737 },
+    { id: "RJFU", name: "長崎空港", lat: 32.917, lon: 129.914 },
+    { id: "RJFT", name: "熊本空港", lat: 32.837, lon: 130.855 },
+    { id: "RJDB", name: "壱岐空港", lat: 33.749, lon: 129.785 },
+    { id: "RJDT", name: "対馬空港", lat: 34.288, lon: 129.325 },
+    { id: "RJFE", name: "福江空港", lat: 32.666, lon: 128.833 },
+    { id: "RJFM", name: "宮崎空港", lat: 31.877, lon: 131.449 },
+    { id: "RJFK", name: "鹿児島空港", lat: 31.803, lon: 130.719 },
+    { id: "RJFG", name: "種子島空港", lat: 30.605, lon: 130.991 },
+    { id: "RJFC", name: "屋久島空港", lat: 30.385, lon: 130.659 },
+    { id: "RJKA", name: "奄美空港", lat: 28.431, lon: 129.713 },
+    { id: "RJKN", name: "徳之島空港", lat: 27.836, lon: 128.881 },
+    { id: "RJKB", name: "沖永良部空港", lat: 27.432, lon: 128.706 },
+    { id: "ROAH", name: "那覇空港", lat: 26.196, lon: 127.646 },
+    { id: "ROKJ", name: "久米島空港", lat: 26.364, lon: 126.714 },
+    { id: "ROMY", name: "宮古空港", lat: 24.783, lon: 125.295 },
+    { id: "RORS", name: "下地島空港", lat: 24.827, lon: 125.145 },
+    { id: "ROIG", name: "石垣空港", lat: 24.397, lon: 124.245 },
+    { id: "ROYN", name: "与那国空港", lat: 24.467, lon: 122.978 },
+    { id: "ROMD", name: "南大東空港", lat: 25.846, lon: 131.263 },
+    { id: "RJOI", name: "岩国錦帯橋空港", lat: 34.144, lon: 132.236 },
+    { id: "RJOA", name: "広島空港", lat: 34.436, lon: 132.919 },
+    { id: "RJOB", name: "岡山空港", lat: 34.757, lon: 133.855 },
+    { id: "RJOC", name: "出雲空港", lat: 35.414, lon: 132.890 },
+    { id: "RJOH", name: "米子空港", lat: 35.492, lon: 133.236 },
+    { id: "RJOR", name: "鳥取空港", lat: 35.530, lon: 134.167 },
+    { id: "RJBT", name: "但馬飛行場", lat: 35.513, lon: 134.787 },
+    { id: "RJOM", name: "松山空港", lat: 33.827, lon: 132.700 },
+    { id: "RJOK", name: "高知空港", lat: 33.546, lon: 133.669 },
+    { id: "RJOT", name: "高松空港", lat: 34.214, lon: 134.016 },
+    { id: "RJOS", name: "徳島空港", lat: 34.133, lon: 134.607 },
+    { id: "RJOO", name: "大阪国際空港（伊丹）", lat: 34.785, lon: 135.438 },
+    { id: "RJBB", name: "関西国際空港", lat: 34.427, lon: 135.244 },
+    { id: "RJBE", name: "神戸空港", lat: 34.633, lon: 135.224 },
+    { id: "RJOY", name: "八尾空港", lat: 34.596, lon: 135.603 },
+    { id: "RJBD", name: "南紀白浜空港", lat: 33.662, lon: 135.364 },
+    { id: "RJGG", name: "中部国際空港", lat: 34.858, lon: 136.805 },
+    { id: "RJNA", name: "県営名古屋空港", lat: 35.255, lon: 136.924 },
+    { id: "RJNS", name: "静岡空港", lat: 34.796, lon: 138.189 },
+    { id: "RJNK", name: "小松空港", lat: 36.395, lon: 136.407 },
+    { id: "RJNT", name: "富山空港", lat: 36.648, lon: 137.188 },
+    { id: "RJNW", name: "能登空港", lat: 37.293, lon: 136.962 },
+    { id: "RJAF", name: "松本空港", lat: 36.167, lon: 137.923 },
+    { id: "RJTT", name: "東京国際空港（羽田）", lat: 35.552, lon: 139.780 },
+    { id: "RJAA", name: "成田国際空港", lat: 35.765, lon: 140.386 },
+    { id: "RJAH", name: "茨城空港", lat: 36.181, lon: 140.415 },
+    { id: "RJTU", name: "宇都宮飛行場", lat: 36.515, lon: 139.871 },
+    { id: "RJTO", name: "大島空港", lat: 34.782, lon: 139.360 },
+    { id: "RJTQ", name: "三宅島空港", lat: 34.073, lon: 139.560 },
+    { id: "RJTH", name: "八丈島空港", lat: 33.115, lon: 139.786 },
+    { id: "RJSN", name: "新潟空港", lat: 37.956, lon: 139.121 },
+    { id: "RJSD", name: "佐渡空港", lat: 38.060, lon: 138.414 },
+    { id: "RJSF", name: "福島空港", lat: 37.227, lon: 140.431 },
+    { id: "RJSS", name: "仙台空港", lat: 38.140, lon: 140.917 },
+    { id: "RJSC", name: "山形空港", lat: 38.412, lon: 140.371 },
+    { id: "RJSY", name: "庄内空港", lat: 38.812, lon: 139.787 },
+    { id: "RJSI", name: "花巻空港", lat: 39.429, lon: 141.135 },
+    { id: "RJSK", name: "秋田空港", lat: 39.616, lon: 140.219 },
+    { id: "RJSR", name: "大館能代空港", lat: 40.192, lon: 140.371 },
+    { id: "RJSM", name: "三沢空港", lat: 40.703, lon: 141.368 },
+    { id: "RJSA", name: "青森空港", lat: 40.734, lon: 140.691 },
+    { id: "RJCH", name: "函館空港", lat: 41.770, lon: 140.822 },
+    { id: "RJEO", name: "奥尻空港", lat: 42.072, lon: 139.433 },
+    { id: "RJCC", name: "新千歳空港", lat: 42.775, lon: 141.692 },
+    { id: "RJCO", name: "札幌飛行場（丘珠）", lat: 43.117, lon: 141.381 },
+    { id: "RJEC", name: "旭川空港", lat: 43.671, lon: 142.447 },
+    { id: "RJCB", name: "帯広空港", lat: 42.733, lon: 143.217 },
+    { id: "RJCK", name: "釧路空港", lat: 43.041, lon: 144.193 },
+    { id: "RJCN", name: "中標津空港", lat: 43.578, lon: 144.960 },
+    { id: "RJCM", name: "女満別空港", lat: 43.881, lon: 144.164 },
+    { id: "RJEB", name: "紋別空港", lat: 44.304, lon: 143.404 },
+    { id: "RJCW", name: "稚内空港", lat: 45.404, lon: 141.801 },
+    { id: "RJER", name: "利尻空港", lat: 45.242, lon: 141.186 }
   ];
   const WX_URL = "https://api.met.no/weatherapi/tafmetar/1.0/{t}.txt?icao={id}";
   /* 気象の判定基準（赤／橙）。config.js の wxCriteria で変更可 */
@@ -3057,6 +3131,46 @@
       '<span class="muted">※突風成分＝最大瞬間風速 − 平均風速。凍結（気温 ' + R.freezingC + "℃ 以下）は赤 (ウ)</span></div>";
   }
 
+  // 判定基準の別ウィンドウ（閉じるボタン付き。12/1）
+  function openWxCriteria() {
+    const R = WXC.red, G = WXC.org, L = WXC.lim, n = (v) => fmtNum(v, 0);
+    const li = (a) => a.map((t) => "<li>" + t + "</li>").join("");
+    const red = [
+      "視程 " + n(R.visM) + "m 未満", "雲高（シーリング）" + n(R.ceilingFt) + "ft 未満（" + esc(VMC_NOTE) + "）",
+      "雷電・積乱雲・着氷・霧など", "平均風速 " + R.windKt + "kt 以上、または最大瞬間風速 " + R.gustKt + "kt 以上",
+      "気温 " + R.freezingC + "℃ 以下（凍結のおそれ）"];
+    const org = [
+      "視程 " + n(G.visM) + "m 未満", "雲高（シーリング）" + n(G.ceilingFt) + "ft 未満",
+      "平均風速 " + G.windKt + "kt 以上、または最大瞬間風速 " + G.gustKt + "kt 以上", "降水・もや等",
+      n(G.lowCloudFt) + "ft 未満の雲（FEW・SCT を含む）", "最大瞬間風速と平均風速の差 " + G.gustSpreadKt + "kt 以上",
+      "気温と露点の差 " + G.spreadC + "℃ 以下（霧・低い雲が発生しやすい）"];
+    const lim = [
+      ["r", "エンジン始動不可", "最大瞬間風速 " + R.gustKt + "kt 以上", "(イ)"],
+      ["o", "ホイスト不可", "風速 " + L.hoistWindKt + "kt 超、または突風成分 " + L.gustCompKt + "kt 超", "(エ)"],
+      ["o", "スリング不可", "風速 " + L.slingWindKt + "kt 超、または突風成分 " + L.gustCompKt + "kt 超", "(オ)"],
+      ["o", "部外者搭乗不可", "視程 " + L.paxVisM / 1000 + "km 未満、雲高 " + n(L.paxCeilingFt) + "ft 未満、または風速 " + L.paxWindKt + "kt 超", "(カ)"],
+      ["o", "病院HP離着陸不可", "突風成分 " + L.gustCompKt + "kt 超", "(キ)"]];
+    const html = '<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>気象の判定基準</title><style>' +
+      'body{margin:0;background:#0b1016;color:#f2f6fa;font-family:"BIZ UDPGothic","Meiryo UI","Hiragino Sans",sans-serif;font-size:17px;line-height:1.6}' +
+      '.bar{position:sticky;top:0;display:flex;align-items:center;gap:12px;background:#19222d;border-bottom:2px solid #3d5064;padding:10px 18px}' +
+      '.bar h1{font-size:1.25rem;margin:0;flex:1}.close{font:inherit;font-weight:800;min-height:44px;padding:6px 22px;border-radius:10px;border:2px solid #7d93a8;background:#243140;color:#fff;cursor:pointer}' +
+      'main{padding:12px 22px 28px;max-width:900px}h2{font-size:1.1rem;margin:18px 0 6px;display:flex;align-items:center;gap:8px}' +
+      '.lv{display:inline-block;color:#fff;border-radius:5px;padding:0 10px;font-weight:900}.r{background:#ff3b30}.o{background:#d97a00}' +
+      'ul{margin:4px 0 0;padding-left:1.4em}li{margin:3px 0}table{border-collapse:collapse;width:100%;margin-top:6px}td,th{border-bottom:1px solid #2a3846;padding:7px 8px;text-align:left;vertical-align:top}' +
+      'th{color:#b3c2d1;font-weight:700}.tag{display:inline-block;color:#fff;border-radius:5px;padding:1px 8px;font-weight:900;white-space:nowrap}.note{color:#b3c2d1;font-size:.9rem;margin-top:14px}' +
+      '@media print{body{background:#fff;color:#000}.bar{position:static;background:#fff}.close{display:none}}</style></head><body>' +
+      '<div class="bar"><h1>📋 気象（METAR / TAF）の判定基準</h1><button class="close" onclick="window.close()">✕ 閉じる</button></div><main>' +
+      '<h2><span class="lv r">赤</span>次のどれかに当てはまる</h2><ul>' + li(red) + "</ul>" +
+      '<h2><span class="lv o">橙</span>次のどれかに当てはまる（赤に当たらないとき）</h2><ul>' + li(org) + "</ul>" +
+      "<h2>運用制限（フライトルール「気象等による各種飛行制限」）</h2><table><tr><th>表示</th><th>条件</th><th>号</th></tr>" +
+      lim.map((x) => '<tr><td><span class="tag ' + x[0] + '">' + x[1] + "</span></td><td>" + x[2] + "</td><td>" + x[3] + "</td></tr>").join("") + "</table>" +
+      '<div class="note">※ 突風成分＝最大瞬間風速 − 平均風速。凍結（気温 ' + R.freezingC + "℃ 以下）は赤 (ウ)。<br>※ 風の基準は運用上の目安です。<br>※ 基準の値は config.js の wxCriteria で変更できます。</div>" +
+      "</main></body></html>";
+    const w = window.open("", "hbWxCriteria", "width=760,height=760,scrollbars=yes,resizable=yes");
+    if (!w) { toast("別ウィンドウを開けません（ポップアップが止められています）", true); return; }
+    w.document.open(); w.document.write(html); w.document.close(); w.focus();
+  }
+
   // ---- METAR ----
   function parseMetar(raw) {
     let toks = raw.split(/\s+/).filter(Boolean);
@@ -3172,7 +3286,7 @@
     tabs.innerHTML = wxS.list.map((s, i) =>
       '<button type="button" class="wx-tab' + (i === wxS.sel ? " on" : "") + '" data-i="' + i + '"><b>' + s.id + "</b> " + esc(s.name) +
       ((L) => L === 2 ? '<span class="wx-tab-lv r">赤</span>' : L === 1 ? '<span class="wx-tab-lv o">橙</span>' : "")(s.metar ? wxJudge(s.metar.o).lv : 0) +
-      '<span class="wx-dist">現場から ' + fmtBrg(s.brg) + " " + fmtNum(s.km / KM_PER_NM, 1) + "NM</span></button>").join("");
+      '<span class="wx-dist">現場から ' + fmtBrg(magOf(s.brg)) + "M " + fmtNum(s.km / KM_PER_NM, 1) + "NM</span></button>").join("");
     const s = wxS.list[wxS.sel];
     const M = s.metar, o = M.o, now = Date.now();
     const age = M.time ? Math.round((now - M.time) / 60000) : null;
@@ -3214,7 +3328,7 @@
           (g.j.org.length ? '<span class="wx-tag o">橙：' + esc(g.j.org.join("、")) + "</span>" : "") +
           (g.j.tags && g.j.tags.length ? '<div class="wx-tag-row">' + wxTagsHtml(g.j.tags, true) + "</div>" : "") + "</td></tr>").join("") + "</table>";
     }
-    h += "</div></div>" + wxCriteriaHtml();
+    h += "</div></div>";   // 判定基準は「📋 判定基準」ボタンで別ウィンドウ（12/1）
     // 過去数時間の推移（風・視程・シーリング）
     const hist = (s.metars || []).slice(-6).map(parseMetar);
     if (hist.length > 1) {
@@ -3539,7 +3653,7 @@
     if (o.z) { cruiseAlt = altClamp(o.z); try { localStorage.setItem(ALT_KEY, JSON.stringify({ ft: cruiseAlt })); } catch (e) { /* 保存不可 */ } altCtlUpdate(); }
     if (Array.isArray(o.f) && o.f[0] > 0 && o.f[1] > 0) { fuel = { L: +o.f[0], burnL: +o.f[1], idleL: o.f[3] > 0 ? +o.f[3] : fuelDefault().idleL, unit: fuelUnitOk(o.f[2]) }; fuelSave(); fuelRender(true); }
     updateHints();
-    run();
+    run({ keepOff: true });
     toast("ブリーフィング情報を受け取りました（" + (o.t0 ? o.t0.replace("T", " ").slice(0, 16) + " 作成" : "") + "）");
   }
   (function checkBriefHash() {
@@ -4040,6 +4154,7 @@
     try { w.focus(); } catch (e) { /* 無視 */ }
   }
   if ($("wxWindWin")) $("wxWindWin").addEventListener("click", openWindWin);
+  if ($("wxCritBtn")) $("wxCritBtn").addEventListener("click", openWxCriteria);
 
   /* ---------- 「💾 設定を保存」（userdata.js へ直接書き込み）---------- */
   let udDir = null, udSavedAt = "";
@@ -4245,7 +4360,7 @@
     const reset = ' <button type="button" class="ete-reset" data-tl="rescue" data-d="0">自動に戻す</button>';
     const sub = D.arrive ? (D.act <= 0 ? '<span class="bad">到着までに燃料限界を超えます（予備燃料に食い込みます）</span>'
         : '<span class="on">燃料・風込みの飛行時間から自動計算（予備燃料 ' + (D.rsv || 0) + "分は含めません）</span>") :
-      D.act <= 0 ? '<span class="bad">既定燃料では' + (D.oneWay && !D.hosp ? "到着後の余裕時間" : "救助活動時間") + "を確保できません" + (D.act < 0 ? "（−" + (-D.act) + "分）" : "") + "</span>" +
+      D.act <= 0 ? '<span class="bad">この燃料では' + (D.oneWay && !D.hosp ? "到着後の余裕時間" : "救助活動時間") + "を確保できません" + (D.act < 0 ? "（−" + (-D.act) + "分）" : "") + "</span>" +
         (D.off > 0 ? ' <span class="on">0分から ＋' + D.off + "分（燃料の追加が必要）</span>" + reset : "") :
       D.off ? '<span class="on">自動値 ' + D.act + "分から " + (D.off > 0 ? "＋" : "−") + Math.abs(D.off) + '分</span> <button type="button" class="ete-reset" data-tl="rescue" data-d="0">自動に戻す</button>' : "";
     const rName = D.oneWay && !D.hosp ? "余裕" : "救助活動";

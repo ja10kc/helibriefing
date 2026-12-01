@@ -195,7 +195,8 @@
     <!-- 気象 -->
     <div class="card wx" id="wxCard">
       <div class="card-head">気象　METAR / TAF（救助現場に近い空港・日本語訳）
-        <button type="button" class="btn mini wx-windwin" id="wxWindWin" style="margin-left:auto" title="経路周辺の風を任意の高度で表示（別ウィンドウ）">🌬 風マップ（別ウィンドウ）</button>
+        <button type="button" class="btn mini wx-critbtn" id="wxCritBtn" style="margin-left:auto" title="気象の赤・橙と運用制限の判定基準を別ウィンドウで表示">📋 判定基準</button>
+        <button type="button" class="btn mini wx-windwin" id="wxWindWin" title="経路周辺の風を任意の高度で表示（別ウィンドウ）">🌬 風マップ（別ウィンドウ）</button>
         <button type="button" class="btn mini" id="wxReload">↻ 最新に更新</button></div>
       <div class="wx-tabs" id="wxTabs"></div>
       <div id="wxBody"></div>
@@ -243,7 +244,7 @@
         </div>
       </div>
       <div class="tl-c tl-c-alt"><div class="tl-cl">巡航高度（この高度の風で所要時間を計算）</div><div id="altTl"></div>
-        <div class="tl-note alt-note">※ 救助活動時間は無風で計算（風の影響は全行程の時間・残飛行時間に表示）</div></div>
+        <div class="tl-note alt-note">※ 救助活動時間は「実行」したときの燃料・風で、残りの時間をすべて計上して固定（その後に高度・燃料を変えた影響は全行程の時間・残飛行時間に表示）</div></div>
       <div class="tl-c tl-c-fuel"><div class="tl-cl">燃料（飛行可能時間）</div><div id="fuelTl"></div></div>
       <div class="tl-bar-wrap"><div class="tl-bar" id="tlBar"></div><div class="tl-axis" id="tlAxis"></div></div>
       <div class="tl-sum" id="tlSum"></div>

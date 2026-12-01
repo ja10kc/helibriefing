@@ -75,7 +75,11 @@
     try { res = await jpost((C.authUrl || "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=") + encodeURIComponent(C.apiKey), { email, password: pw, returnSecureToken: true }); }
     catch (e) { throw new Error("通信できません（インターネット接続を確認してください）"); }
     const { r, j } = res;
-    if (!r.ok) { const code = ((j.error && j.error.message) || "").split(" ")[0]; throw new Error(AUTH_MSG[code] || "ログインできません（" + (code || r.status) + "）"); }
+    if (!r.ok) {
+      const full = String((j.error && j.error.message) || ""), code = full.split(" ")[0];
+      // 原因を調べられるように、Firebase の返した文をそのまま出す（HTTP の番号付き）
+      throw new Error(AUTH_MSG[code] || "ログインできません（HTTP " + r.status + "：" + (full || "応答なし").slice(0, 200) + "）");
+    }
     A = { uid: j.localId, email: j.email || email, refresh: j.refreshToken, name: "" };
     tok = j.idToken; tokExp = Date.now() + (+j.expiresIn || 3600) * 1000;
     try { await loadMember(); }
