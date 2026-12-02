@@ -3189,13 +3189,14 @@
       'ul{margin:4px 0 0;padding-left:1.4em}li{margin:3px 0}table{border-collapse:collapse;width:100%;margin-top:6px}td,th{border-bottom:1px solid #2a3846;padding:7px 8px;text-align:left;vertical-align:top}' +
       'th{color:#b3c2d1;font-weight:700}.tag{display:inline-block;color:#fff;border-radius:5px;padding:1px 8px;font-weight:900;white-space:nowrap}.note{color:#b3c2d1;font-size:.9rem;margin-top:14px}' +
       '@media print{body{background:#fff;color:#000}.bar{position:static;background:#fff}.close{display:none}}</style></head><body>' +
-      '<div class="bar"><h1>📋 気象（METAR / TAF）の判定基準</h1><button class="close" onclick="window.close()">✕ 閉じる</button></div><main>' +
+      '<div class="bar"><h1>📋 気象（METAR / TAF）の判定基準</h1><button class="close" onclick="try{if(window.frameElement){parent.postMessage(&#39;hbOvClose&#39;,&#39;*&#39;)}else{window.close()}}catch(e){window.close()}">✕ 閉じる</button></div><main>' +
       '<h2><span class="lv r">赤</span>次のどれかに当てはまる</h2><ul>' + li(red) + "</ul>" +
       '<h2><span class="lv o">橙</span>次のどれかに当てはまる（赤に当たらないとき）</h2><ul>' + li(org) + "</ul>" +
       "<h2>運用制限（フライトルール「気象等による各種飛行制限」）</h2><table><tr><th>表示</th><th>条件</th><th>号</th></tr>" +
       lim.map((x) => '<tr><td><span class="tag ' + x[0] + '">' + x[1] + "</span></td><td>" + x[2] + "</td><td>" + x[3] + "</td></tr>").join("") + "</table>" +
       '<div class="note">※ 突風成分＝最大瞬間風速 − 平均風速。凍結（気温 ' + R.freezingC + "℃ 以下）は赤 (ウ)。<br>※ 風の基準は運用上の目安です。<br>※ 基準の値は config.js の wxCriteria で変更できます。</div>" +
       "</main></body></html>";
+    if (ovUse()) { ovOpen("📋 気象の判定基準", html); return; }
     const w = window.open("", "hbWxCriteria", "width=760,height=760,scrollbars=yes,resizable=yes");
     if (!w) { toast("別ウィンドウを開けません（ポップアップが止められています）", true); return; }
     w.document.open(); w.document.write(html); w.document.close(); w.focus();
@@ -3650,7 +3651,7 @@
       let edge = $("thEdge");
       if (!edge) { edge = document.createElement("div"); edge.id = "thEdge"; edge.className = "th-edge"; document.body.appendChild(edge); }
       edge.classList.toggle("on", show && !th.muted);
-      requestAnimationFrame(() => { document.body.style.paddingTop = show ? top.offsetHeight + "px" : ""; });   // 上の帯の分だけ画面を下げる
+      requestAnimationFrame(() => { document.body.style.paddingTop = show ? top.offsetHeight + "px" : ""; document.documentElement.style.setProperty("--thTop", show ? top.offsetHeight + "px" : "0px"); });   // 上の帯の分だけ画面を下げる
       top.classList.toggle("test", !!th.test);
       if (show) top.innerHTML = "<b>" + TT + "⚡ 雷：" + (pre ? "拠点" : "救助現場") + "の" + where(R.top) + "（活動度" + R.top.lv + " " + TH_LV[R.top.lv] + "）</b>" +
         (th.muted ? '<span class="th-muted">🔕 音を止めています</span>' : '<button type="button" class="btn th-b" data-tha="mute">🔕 音を止める</button>') +
@@ -4574,7 +4575,7 @@
       "#attr{position:absolute;right:0;bottom:0;z-index:4;background:rgba(255,255,255,.85);color:#222;font-size:11px;padding:2px 6px}#attr a{color:#0645ad}" +
       ".zm{position:absolute;right:10px;top:10px;z-index:4;display:flex;flex-direction:column;gap:6px}.zm button{font-size:1.1rem;min-width:44px}";
     const body =
-      "<header><h1>🌬 風マップ　" + esc(D.title) + "</h1>" +
+      "<header><button id=\"hbClose\" onclick=\"" + "try{if(window.frameElement){parent.postMessage('hbOvClose','*')}else{window.close()}}catch(e){window.close()}" + "\" style=\"border-color:#7d93a8;background:#33404d\">✕ 閉じる</button><h1>🌬 風マップ　" + esc(D.title) + "</h1>" +
       '<div class="alt"><b>高度</b><button id="dn" title="100ft 下げる">▼</button><input type="range" id="ftR" min="500" max="10000" step="100">' +
       '<button id="up" title="100ft 上げる">▲</button><input type="number" id="ftV" min="500" max="10000" step="100"><b>ft</b></div>' +
       '<span class="pre">' + [1000, 1500, 2000, 2500, 3000, 5000, 7000, 10000].map((v) => '<button data-ft="' + v + '">' + v.toLocaleString() + "</button>").join("") + "</span>" +
@@ -4592,8 +4593,48 @@
       "<script>" + fit + "(" + windViewerMain.toString() + ")(" + JSON.stringify(D).replace(/</g, "\\u003c") + ");<\/script></body></html>";
   }
 
+  /* iPad（Safari）用：別ウィンドウの代わりに画面の上に重ねて表示（12/2。iPad では別ウィンドウから戻る手段がないため）
+   *  上に「✕ ブリーフィングに戻る」。雷の警報の帯（#thAlert）はこの上に表示したまま */
+  const ovUse = () => document.documentElement.dataset.build === "ipad" || (navigator.maxTouchPoints > 1 && /iPad|iPhone|Macintosh/.test(navigator.userAgent) && !/Windows/.test(navigator.userAgent));
+  function ovOpen(title, html) {
+    let el = $("hbOv");
+    if (!el) {
+      el = document.createElement("div"); el.id = "hbOv"; el.className = "hb-ov";
+      el.innerHTML = '<div class="hb-ov-bar"><button type="button" class="btn primary" id="hbOvBack">✕ ブリーフィングに戻る</button><b id="hbOvTtl"></b></div><iframe id="hbOvFrame" title="表示"></iframe>';
+      document.body.appendChild(el);
+      $("hbOvBack").addEventListener("click", ovClose);
+      $("hbOvFrame").addEventListener("load", () => {   // 中の「✕ 閉じる」は上の「ブリーフィングに戻る」と重なるので隠す
+        try {
+          const d = $("hbOvFrame").contentDocument;
+          d.querySelectorAll("#hbClose, .bar .close").forEach((x) => { x.style.display = "none"; });
+          $("hbOvFrame").contentWindow.dispatchEvent(new Event("resize"));
+        } catch (e) { /* 無視 */ }
+      });
+    }
+    $("hbOvTtl").textContent = title;
+    $("hbOvFrame").srcdoc = html;
+    el.classList.remove("hidden"); document.documentElement.classList.add("hb-ov-on");
+  }
+  function ovClose() {
+    const el = $("hbOv"); if (!el) return;
+    el.classList.add("hidden"); document.documentElement.classList.remove("hb-ov-on");
+    $("hbOvFrame").srcdoc = "<!DOCTYPE html><title></title>";
+  }
+  window.addEventListener("message", (e) => { if (e.data === "hbOvClose") ovClose(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("hbOv") && !$("hbOv").classList.contains("hidden")) ovClose(); });
+
   async function openWindWin() {
     if (!state) return;
+    if (ovUse()) {
+      const wait = (t) => '<!DOCTYPE html><meta charset="UTF-8"><body style="background:#0b1016;color:#fff;font-family:sans-serif;padding:30px;font-size:1.1rem">' + t + "</body>";
+      ovOpen("🌬 風マップ", wait("風を読み込み中…"));
+      if (!windMap.pts.length || windMap.loading) await loadWindMap(state, !windMap.loading && !windMap.pts.length);
+      while (windMap.loading) await new Promise((r) => setTimeout(r, 200));
+      if (!$("hbOv") || $("hbOv").classList.contains("hidden")) return;
+      if (!windMap.pts.length) { ovOpen("🌬 風マップ", wait("風を取得できませんでした。" + esc(windMap.err || "") + "（インターネット接続を確認してください）")); return; }
+      ovOpen("🌬 風マップ", windWinHtml(windWinData()));
+      return;
+    }
     // ポップアップブロック回避のため、先にウィンドウを開いてから中身を書く
     const w = window.open("", "heliWindMap", "width=1280,height=880");
     if (!w) { alert("別ウィンドウを開けませんでした。ブラウザのポップアップの許可を確認してください。"); return; }
