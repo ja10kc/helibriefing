@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="icon" href="icon.png">
 <title>山岳救助 出動前ブリーフィング</title>
-<link rel="stylesheet" href="style.css?v=f90d795f">
+<link rel="stylesheet" href="style.css?v=ecfc1a7c">
 </head>
 <body>
 <!-- 読み込み失敗時の案内：style.css が読めれば非表示。app.js が動かないときも表示 -->
@@ -221,7 +221,8 @@
 
     <!-- 全行程の時間配分（タイムライン） -->
     <div class="card tl" id="tlCard">
-      <div class="card-head">全行程の時間配分（タイムライン）</div>
+      <div class="card-head">全行程の時間配分（タイムライン）
+        <button type="button" class="btn mini th-more" id="tlDetailBtn" style="margin-left:auto" title="調整の欄を隠し、帯グラフと時刻だけを表示（確認用）">詳細を閉じる ▴</button></div>
       <div class="tl-ctrl">
         <div class="tl-c">
           <div class="tl-cl">出発時刻</div>
@@ -586,9 +587,9 @@
 
 <script src="config.js?v=8797def2" charset="UTF-8"></script>
 <script src="userdata.js" charset="UTF-8" onerror="void 0"></script>
-<script src="share-css.js?v=484fc208" charset="UTF-8"></script>
+<script src="share-css.js?v=d7485a36" charset="UTF-8"></script>
 <script src="hbcloud.js?v=e6749095" charset="UTF-8"></script>
-<script src="app.js?v=0da9559d" charset="UTF-8"></script>
+<script src="app.js?v=5681aa66" charset="UTF-8"></script>
 <script>if (!window.__briefing) { var lw = document.getElementById("loadWarn"); if (lw) lw.style.setProperty("display", "block", "important"); }</script>
 </body>
 </html>

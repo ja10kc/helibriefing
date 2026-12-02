@@ -4652,6 +4652,14 @@
     try { w.focus(); } catch (e) { /* 無視 */ }
   }
   if ($("wxWindWin")) $("wxWindWin").addEventListener("click", openWindWin);
+  // タイムラインの「詳細を閉じる」（12/2）：帯グラフとその下の時刻だけを表示（確認用。調整は「詳細を表示」で）
+  function tlDetail(open) {
+    const c = $("tlCard"), b = $("tlDetailBtn"); if (!c || !b) return;
+    c.classList.toggle("tl-compact", !open);
+    b.textContent = open ? "詳細を閉じる ▴" : "詳細を表示 ▾";
+    b.title = open ? "調整の欄を隠し、帯グラフと時刻だけを表示（確認用）" : "出発時刻・救助活動時間・引継ぎ・巡航高度・燃料の調整を表示";
+  }
+  if ($("tlDetailBtn")) $("tlDetailBtn").addEventListener("click", () => tlDetail($("tlCard").classList.contains("tl-compact")));
   if ($("wxCritBtn")) $("wxCritBtn").addEventListener("click", openWxCriteria);
 
   /* ---------- 「💾 設定を保存」（userdata.js へ直接書き込み）---------- */

@@ -886,3 +886,8 @@ html.touch .wm-box input[type=range]{width:160px}
 .hb-ov iframe{flex:1;width:100%;border:0;background:#0b1016}
 html.hb-ov-on,html.hb-ov-on body{overflow:hidden}
 @media print{.hb-ov{display:none!important}}
+
+/* タイムライン：詳細を閉じる（12/2）。帯グラフと時刻だけ */
+#tlCard>.card-head{display:flex;align-items:center;gap:10px}
+#tlCard.tl-compact .tl-ctrl,#tlCard.tl-compact .tl-c-alt,#tlCard.tl-compact .tl-c-fuel,#tlCard.tl-compact #tlSum,#tlCard.tl-compact #tlNote{display:none}
+@media print{#tlCard.tl-compact .tl-ctrl,#tlCard.tl-compact .tl-c-alt,#tlCard.tl-compact .tl-c-fuel,#tlCard.tl-compact #tlSum,#tlCard.tl-compact #tlNote{display:revert}#tlDetailBtn{display:none}}
