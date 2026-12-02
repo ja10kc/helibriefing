@@ -4248,7 +4248,13 @@
     const TILE = 256, rad = (d) => d * Math.PI / 180, deg = (r) => r * 180 / Math.PI;
     const wx = (lon, z) => (lon + 180) / 360 * TILE * Math.pow(2, z);
     const wy = (lat, z) => { const s = Math.sin(rad(lat)); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * TILE * Math.pow(2, z); };
-    const V = { z: 10, cx: 0, cy: 0, ft: D.ft, k: D.k };
+    const V = { z: 10, cx: 0, cy: 0, ft: D.ft, k: D.k, m: 0 };
+    // 時間スライダー（12/2）：開いた時刻（5分単位に切り下げ）から3時間後まで5分刻み。1時間ごとの予報の間は風の東西・南北成分を時間で按分
+    const T = D.times || [], T0 = Math.floor(Date.now() / 300000) * 300;
+    const MMAX = T.length ? Math.max(0, Math.min(180, Math.floor((T[T.length - 1] - T0) / 300) * 5)) : 0;
+    const p2 = (n) => (n < 10 ? "0" : "") + n;
+    const tLbl = (m) => { const d = new Date((T0 + m * 60) * 1000); return (d.getMonth() + 1) + "/" + d.getDate() + " " + p2(d.getHours()) + ":" + p2(d.getMinutes()); };
+    const mLbl = (m) => (m === 0 ? "（今）" : "（今から＋" + Math.floor(m / 60) + ":" + p2(m % 60) + "）");
     const fmt = (n) => Math.round(n).toLocaleString();
     const tTxt = (t) => { const d = new Date(t * 1000); return (d.getMonth() + 1) + "/" + d.getDate() + " " + d.getHours() + "時"; };
     const color = (kt) => (kt >= D.red ? "#ff3b30" : kt >= D.org ? "#ff9f0a" : kt >= 10 ? "#34c759" : "#b9f6ca");
@@ -4266,6 +4272,19 @@
       if (hm <= a.h) b = a; else if (hm >= b.h) a = b;
       else for (let i = 0; i < prof.length - 1; i++) if (prof[i].h <= hm && hm <= prof[i + 1].h) { a = prof[i]; b = prof[i + 1]; break; }
       const f = b.h === a.h ? 0 : (hm - a.h) / (b.h - a.h), u = a.u + (b.u - a.u) * f, v = a.v + (b.v - a.v) * f;
+      return { kt: Math.hypot(u, v), dir: (deg(Math.atan2(-u, -v)) + 360) % 360 };
+    }
+    // 時刻 t（秒）の風：前後の1時間ごとの予報を、東西・南北の成分で按分
+    function atT(pt, t, hm) {
+      if (!T.length) return at(pt, V.k, hm);
+      if (t <= T[0]) return at(pt, 0, hm);
+      if (t >= T[T.length - 1]) return at(pt, T.length - 1, hm);
+      let i = 0; while (i < T.length - 2 && T[i + 1] < t) i++;
+      const f = (t - T[i]) / (T[i + 1] - T[i]), a = at(pt, i, hm), b = at(pt, i + 1, hm);
+      if (!a || !b) return a || b;
+      if (a.below || b.below) return { below: true };
+      const uv = (w) => [-w.kt * Math.sin(rad(w.dir)), -w.kt * Math.cos(rad(w.dir))], A = uv(a), B = uv(b);
+      const u = A[0] + (B[0] - A[0]) * f, v = A[1] + (B[1] - A[1]) * f;
       return { kt: Math.hypot(u, v), dir: (deg(Math.atan2(-u, -v)) + 360) % 360 };
     }
     function fit() {
@@ -4309,7 +4328,7 @@
         if (q[0] < -20 || q[1] < -20 || q[0] > W + 20 || q[1] > H + 20) return;
         if (drawn.some((r) => Math.hypot(r[0] - q[0], r[1] - q[1]) < spacing)) return;
         drawn.push(q);
-        const w = at(pt, V.k, hm);
+        const w = atT(pt, T0 + V.m * 60, hm);
         if (!w) return;
         if (w.below) { g += '<g transform="translate(' + q[0] + "," + q[1] + ')" opacity=".75"><path d="M-6,-6 L6,6 M6,-6 L-6,6" stroke="#000" stroke-width="5"/><path d="M-6,-6 L6,6 M6,-6 L-6,6" stroke="#c7ced6" stroke-width="2.5"/></g>'; return; }
         const c = color(w.kt);
@@ -4327,7 +4346,8 @@
       });
       const svg = $("ov"); svg.setAttribute("viewBox", "0 0 " + W + " " + H); svg.innerHTML = g;
       $("ftV").value = V.ft; $("ftR").value = V.ft;
-      $("info").textContent = "高度 " + fmt(V.ft) + "ft（海面上）　MSM " + (D.times.length ? tTxt(D.times[V.k]) : "") + "　Z" + z;
+      $("tR").value = V.m; $("tV").textContent = tLbl(V.m); $("tO").textContent = mLbl(V.m);
+      $("info").textContent = "高度 " + fmt(V.ft) + "ft（海面上）　" + tLbl(V.m) + " の予報（MSM・1時間ごとの予報の間は按分）　Z" + z;
     }
     // 操作
     const setFt = (v) => { V.ft = Math.max(500, Math.min(10000, Math.round((+v || 0) / 100) * 100)); try { localStorage.setItem("heliBriefing.windwin.v1", JSON.stringify({ ft: V.ft })); } catch (e) { /* 保存不可 */ } render(); };
@@ -4336,9 +4356,12 @@
     $("dn").addEventListener("click", () => setFt(V.ft - 100));
     $("up").addEventListener("click", () => setFt(V.ft + 100));
     document.querySelectorAll("[data-ft]").forEach((b) => b.addEventListener("click", () => setFt(b.dataset.ft)));
-    const sel = $("tm");
-    sel.innerHTML = D.times.map((t, i) => '<option value="' + i + '"' + (i === V.k ? " selected" : "") + ">" + tTxt(t) + "</option>").join("");
-    sel.addEventListener("change", () => { V.k = +sel.value || 0; render(); });
+    const setM = (m) => { V.m = Math.max(0, Math.min(MMAX, Math.round((+m || 0) / 5) * 5)); render(); };
+    $("tR").max = MMAX;
+    $("tR").addEventListener("input", (e) => setM(e.target.value));
+    $("tPrev").addEventListener("click", () => setM(V.m - 5));
+    $("tNext").addEventListener("click", () => setM(V.m + 5));
+    $("tNow").addEventListener("click", () => setM(0));
     const zoom = (d, x, y) => {
       const box = $("map"), W = box.clientWidth, H = box.clientHeight, nz = Math.max(6, Math.min(15, V.z + d));
       if (nz === V.z) return;
@@ -4371,6 +4394,8 @@
       ".alt{display:flex;align-items:center;gap:6px;background:#0e141b;border:2px solid #ff9f0a;border-radius:9px;padding:4px 10px}" +
       ".alt input[type=range]{width:260px;accent-color:#ff9f0a}.alt input[type=number]{width:92px;font-size:1.2rem;font-family:Consolas,monospace;text-align:right;border-radius:6px;border:1px solid #556;padding:2px 6px}" +
       ".pre button{padding:3px 8px;font-size:.85rem}" +
+      ".tm{display:flex;align-items:center;gap:6px;background:#0e141b;border:2px solid #32d4ff;border-radius:9px;padding:4px 10px}" +
+      ".tm input[type=range]{width:300px;accent-color:#32d4ff}.tv{font-size:1.2rem;font-family:Consolas,monospace;min-width:7.5em}.to{color:#9fb0c2;font-size:.85rem;min-width:9em}" +
       ".lg{display:flex;align-items:center;gap:10px;font-size:.85rem}.lg i{display:inline-block;width:13px;height:13px;border-radius:2px;border:1px solid #000;margin-right:4px;vertical-align:-2px}" +
       "#map{position:absolute;top:var(--hh,96px);left:0;right:0;bottom:0;overflow:hidden;cursor:grab;touch-action:none;background:#1a222c}#map:active{cursor:grabbing}" +
       "#tiles{position:absolute;inset:0}#ov{position:absolute;inset:0;width:100%;height:100%;z-index:3;pointer-events:none}" +
@@ -4383,7 +4408,9 @@
       '<div class="alt"><b>高度</b><button id="dn" title="100ft 下げる">▼</button><input type="range" id="ftR" min="500" max="10000" step="100">' +
       '<button id="up" title="100ft 上げる">▲</button><input type="number" id="ftV" min="500" max="10000" step="100"><b>ft</b></div>' +
       '<span class="pre">' + [1000, 1500, 2000, 2500, 3000, 5000, 7000, 10000].map((v) => '<button data-ft="' + v + '">' + v.toLocaleString() + "</button>").join("") + "</span>" +
-      '<label>予報時刻 <select id="tm"></select></label>' +
+      '<div class="tm"><b>時刻</b><button id="tNow" title="今に戻す">今</button><button id="tPrev" title="5分前">◀</button>' +
+      '<input type="range" id="tR" min="0" max="180" step="5" value="0"><button id="tNext" title="5分後">▶</button>' +
+      '<span id="tV" class="tv"></span><span id="tO" class="to"></span></div>' +
       '<span class="lg"><span><i style="background:#b9f6ca"></i>10kt未満</span><span><i style="background:#34c759"></i>〜' + D.org + 'kt</span><span><i style="background:#ff9f0a"></i>' + D.org + 'kt〜</span>' +
       '<span><i style="background:#ff3b30"></i>' + D.red + "kt〜</span><span>× 地形より低い</span></span></header>" +
       '<div id="map"><div id="tiles"></div><svg id="ov"></svg>' +
