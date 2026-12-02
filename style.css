@@ -812,3 +812,45 @@ html.touch .wm-box input[type=range]{width:160px}
 @media print{.oneway-banner{background:#fff;color:#000;border-color:#000}}
 /* 到着後の余裕時間（帰投しない＋搬送先なし）は自動計算のみ：＋−ボタンを出さない */
 .tl-c-site.arrive .tl-btn{display:none}
+/* 地点登録の名前欄は地図の上に重ねて出す（下の帯の高さが変わって地図が動かないように。12/2） */
+.pk-reg{position:relative}
+.pk-reg-form{position:absolute;left:auto;right:0;width:min(520px,92vw);box-sizing:border-box;bottom:calc(100% + 10px);z-index:30;background:var(--panel,#19222d);border:2px solid #ff9f0a;border-radius:10px;padding:8px;box-shadow:0 8px 28px rgba(0,0,0,.55)}
+.pk-reg-form.hidden{display:none}
+.pk-reg-form .btn{flex:none}
+/* 雷の監視（12/2） */
+#results>.th-band{grid-column:1/-1}
+.th-band{border:2px solid #30d158;background:#10261a;border-radius:12px;padding:8px 14px;margin:0}
+.th-band.warn{border-color:#ff9f0a;background:#33250a}
+.th-band.alert{border-color:#ff3b30;background:#3a1412;animation:thFlash 1s steps(2) infinite}
+.th-band.err,.th-band.wait{border-color:#3d5064;background:#19222d}
+.th-band.ended{animation:none;filter:saturate(.35)}
+@keyframes thFlash{50%{border-color:#ffd60a}}
+.th-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.th-head{font-size:1.08rem;color:#30d158}
+.th-band.warn .th-head{color:#ff9f0a}.th-band.alert .th-head{color:#ff6259}.th-band.err .th-head,.th-band.wait .th-head{color:#b3c2d1}
+.th-r{color:var(--muted,#b3c2d1)}
+.th-seg{display:inline-flex;border:1.5px solid #7d93a8;border-radius:8px;overflow:hidden}
+.th-seg button{font:inherit;font-weight:700;background:transparent;color:#dde6ef;border:0;padding:3px 12px;cursor:pointer;min-height:32px}
+.th-seg button.on{background:#32d4ff;color:#06232e}
+.th-line{color:#f2f6fa}
+.th-upd{margin-left:auto;color:var(--muted,#b3c2d1);font-size:.85rem}
+.th-endtag{color:#b3c2d1;font-weight:700;border:1px dashed #7d93a8;border-radius:6px;padding:1px 8px}
+.th-bad{color:#ff9f0a}
+.th-detail{display:flex;gap:16px;align-items:flex-start;margin-top:10px;flex-wrap:wrap}
+.th-mini{flex:none}
+.th-info{flex:1;min-width:260px;display:flex;flex-direction:column;gap:6px}
+.th-lst div{margin-left:4px}
+.th-btns{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.th-btns-s{margin-top:6px}
+.th-btns-s:empty{display:none}
+.btn.th-b{font-weight:800;min-height:40px}
+.btn.th-end{border-color:#7d93a8}
+.th-muted{color:#ffd60a;font-weight:700}
+.th-log summary{cursor:pointer;color:#b3c2d1}
+.th-log div{font-size:.85rem;color:#dde6ef}
+.th-alert{position:fixed;left:0;right:0;top:0;z-index:9000;display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:#ff3b30;color:#fff;padding:8px 18px;font-size:1.1rem;box-shadow:0 6px 24px rgba(0,0,0,.5)}
+.th-alert .btn{background:#fff;color:#791f1f;border-color:#fff}
+.th-alert .th-muted{color:#fff}
+@media print{.th-alert{display:none!important}.th-band{animation:none;background:#fff;color:#000}.th-btns,.th-more,.th-seg{display:none}}
+.th-band a{color:#7cc4ff}
+@media (max-width:1000px){.th-alert{font-size:.98rem;gap:8px;padding:6px 12px}.th-alert .btn{min-height:36px;padding:4px 10px}}

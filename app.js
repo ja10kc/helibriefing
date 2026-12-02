@@ -957,6 +957,7 @@
     loadWx(state);
     loadSiteWind(state);
     loadWindMap(state);                      // 風マップと、風込みの所要時間に使う
+    thStart(state.site);                     // 雷の監視（実行のたびに自動で再開）
 
     if ($("autoKml").checked && document.documentElement.dataset.build !== "ipad") downloadKml();
   }
@@ -3257,6 +3258,265 @@
   }
 
   // ---- 取得と表示 ----
+  /* ------------------------------------------------------------------
+   *  雷の監視（気象庁 雷活動度＝雷ナウキャスト。12/2 追加・案A）
+   *   ・救助現場から半径 10／15／20km 以内の雷を、気象庁の更新（10分ごと）に合わせて調べる
+   *   ・帯：緑＝雷なし／橙＝半径外に雷・半径内に弱い雷・近づく見込み（音なし）／赤＝半径内に警報の強さ以上の雷（警報音）
+   *   ・🔕 音を止める：音だけ止める。もっと近い（3km以上）・もっと強い雷が入ったら再び鳴らす
+   *   ・⏹ 監視を終了（帰投）：2回押し。以後は音を鳴らさず、表示だけ続ける。「実行」で自動再開
+   *   データ：https://www.jma.go.jp/bosai/jmatile/data/nowc/targetTimes_N3.json（要素 thns）
+   *           タイル …/nowc/{basetime}/none/{validtime}/surf/thns/{z}/{x}/{y}.png（色で活動度を判定）
+   * ------------------------------------------------------------------ */
+  const TH_KEY = "heliBriefing.thunder.v1", TH_BASE = "https://www.jma.go.jp/bosai/jmatile/data/nowc/";
+  const TH_Z = 8, TH_SCAN_KM = 45, TH_POLL_MS = 2 * 60 * 1000, TH_CLOSER_KM = 3;
+  const TH_LV = ["", "雷の可能性あり", "雷あり", "やや激しい雷", "激しい雷"];
+  const TH_COL = ["", "#f2e700", "#ff9f0a", "#ff3b30", "#c13cff"];
+  let thSet = { r: 15, lv: 2 };
+  try { Object.assign(thSet, JSON.parse(localStorage.getItem(TH_KEY) || "{}")); } catch (e) { /* 初期値 */ }
+  if ([10, 15, 20].indexOf(+thSet.r) < 0) thSet.r = 15;
+  if ([1, 2].indexOf(+thSet.lv) < 0) thSet.lv = 2;
+  const thSave = () => { try { localStorage.setItem(TH_KEY, JSON.stringify(thSet)); } catch (e) { /* 保存不可 */ } };
+  const th = { site: null, ended: 0, muted: null, timer: null, beepT: null, base: "", res: null, err: "", log: [], open: false, endSure: 0, seq: 0, busy: false, alerting: false };
+  const thHm = (ms) => { const d = new Date(ms); return pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
+  const thUtc = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12), +s.slice(12, 14) || 0);
+  const thDir = (b) => DIR16[Math.round(b / 22.5) % 16];
+  function thLog(t) { th.log.unshift(thHm(Date.now()) + "　" + t); th.log.length = Math.min(th.log.length, 30); }
+
+  // 画素の色 → 活動度（0＝なし）。config.js の thunderColors [[r,g,b,活動度],…] があればそれに一番近い色で判定
+  function thLevel(r, g, b, a) {
+    if (a < 90) return 0;
+    if (Array.isArray(CFG.thunderColors) && CFG.thunderColors.length) {
+      let best = 0, bd = 1e9;
+      CFG.thunderColors.forEach((c) => { const d = (c[0] - r) ** 2 + (c[1] - g) ** 2 + (c[2] - b) ** 2; if (d < bd) { bd = d; best = c[3]; } });
+      return bd < 60 * 60 * 3 ? best : 0;
+    }
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), c = mx - mn;
+    if (mx < 70 || c < 50) return 0;                 // 灰色・白・黒（境界線・文字など）は数えない
+    let h = mx === r ? ((g - b) / c) % 6 : mx === g ? (b - r) / c + 2 : (r - g) / c + 4;
+    h = (h * 60 + 360) % 360;
+    if (h >= 255 && h < 340) return 4;               // 紫：激しい雷
+    if (h >= 340 || h < 22) return 3;                // 赤：やや激しい雷
+    if (h < 42) return 2;                            // 橙：雷あり
+    if (h < 75) return 1;                            // 黄：雷の可能性あり
+    return 0;
+  }
+  // タイル1枚を読み、救助現場から TH_SCAN_KM 以内の雷の格子を集める
+  async function thTile(url, tx, ty, site, out) {
+    let r;
+    try { r = await fetch(url, { cache: "no-store" }); }
+    catch (e) { throw new Error("気象庁のサイトから読み込めません（通信・ブラウザの制限）"); }
+    if (r.status === 404) return;                    // 雷のない場所はタイルがない
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const bmp = await createImageBitmap(await r.blob());
+    const cv = document.createElement("canvas"); cv.width = bmp.width; cv.height = bmp.height;
+    const cx = cv.getContext("2d"); cx.drawImage(bmp, 0, 0);
+    const px = cx.getImageData(0, 0, cv.width, cv.height).data, W = cv.width, n = 2 ** TH_Z, S = 256 / W;
+    for (let j = 0; j < cv.height; j += 1) {
+      for (let i = 0; i < W; i += 1) {
+        const k = (j * W + i) * 4;
+        if (px[k + 3] < 90) continue;
+        const lv = thLevel(px[k], px[k + 1], px[k + 2], px[k + 3]);
+        if (!lv) continue;
+        const gx = (tx * 256 + (i + 0.5) * S) / (256 * n), gy = (ty * 256 + (j + 0.5) * S) / (256 * n);
+        const p = { lat: deg(Math.atan(Math.sinh(Math.PI * (1 - 2 * gy)))), lon: gx * 360 - 180 };
+        const d = distKm(site, p);
+        if (d <= TH_SCAN_KM) out.push({ d, lv, p });
+      }
+    }
+  }
+  async function thCells(base, valid, site) {
+    const n = 2 ** TH_Z, dLat = TH_SCAN_KM / 111, dLon = TH_SCAN_KM / (111 * Math.cos(rad(site.lat)));
+    const tX = (lon) => Math.floor((lon + 180) / 360 * n);
+    const tY = (lat) => Math.floor((1 - Math.log(Math.tan(rad(lat)) + 1 / Math.cos(rad(lat))) / Math.PI) / 2 * n);
+    const out = [], jobs = [];
+    for (let x = tX(site.lon - dLon); x <= tX(site.lon + dLon); x++)
+      for (let y = tY(site.lat + dLat); y <= tY(site.lat - dLat); y++)
+        jobs.push(thTile(TH_BASE + base + "/none/" + valid + "/surf/thns/" + TH_Z + "/" + x + "/" + y + ".png", x, y, site, out));
+    await Promise.all(jobs);
+    return out;
+  }
+  // 最新の時刻を確かめ、新しければ読み直す
+  async function thTick(force) {
+    if (!th.site || th.busy) return;
+    const my = ++th.seq, site = th.site;
+    th.busy = true;
+    try {
+      const tt = await fetchJson(TH_BASE + "targetTimes_N3.json?_=" + Date.now(), 10000);
+      const list = (Array.isArray(tt) ? tt : []).filter((e) => e && e.basetime && e.validtime && (e.elements || []).indexOf("thns") >= 0);
+      if (!list.length) throw new Error("雷の時刻一覧がありません");
+      const base = list.map((e) => e.basetime).sort().pop();
+      if (!force && base === th.base && th.res) { th.err = ""; return; }
+      const vts = Array.from(new Set(list.filter((e) => e.basetime === base).map((e) => e.validtime))).sort();
+      const all = await Promise.all(vts.map((v) => thCells(base, v, site)));
+      if (my !== th.seq || site !== th.site) return;
+      const now = all[vts.indexOf(base)] || all[0] || [];
+      const fc = vts.map((v, i) => ({ t: thUtc(v), min: (thUtc(v) - thUtc(base)) / 60000, cells: all[i] })).filter((f) => f.min > 0);
+      th.base = base; th.err = "";
+      th.res = { at: thUtc(base), now, fc };
+      thJudge();
+    } catch (e) {
+      if (my === th.seq) { th.err = e.message || String(e); }
+    } finally {
+      if (my === th.seq) th.busy = false;
+      thRender();
+    }
+  }
+  // 半径・警報の強さで判定し、警報音を決める
+  function thJudge() {
+    const R = th.res; if (!R) return;
+    const r = thSet.r, thr = thSet.lv, now = R.now;
+    const inR = now.filter((c) => c.d <= r);
+    const hits = inR.filter((c) => c.lv >= thr);
+    const nearest = (arr) => arr.reduce((a, c) => (!a || c.d < a.d ? c : a), null);
+    const top = hits.length ? hits.reduce((a, c) => (c.lv > a.lv || (c.lv === a.lv && c.d < a.d) ? c : a), hits[0]) : null;
+    // 1時間先までの予測：警報の強さ以上が、いつ・どこまで近づくか
+    let enter = null, closest = null;
+    R.fc.forEach((f) => {
+      const n = nearest(f.cells.filter((c) => c.lv >= thr));
+      if (n && (!closest || n.d < closest.d)) closest = { d: n.d, min: f.min };
+      if (!enter && n && n.d <= r) enter = { d: n.d, min: f.min };
+    });
+    const lvAt = (min) => { const l = []; for (let v = 4; v >= 1; v--) { const n = nearest(inR.filter((c) => c.lv === v)); if (n) l.push(n); } return l; };
+    const st = hits.length ? "alert" : (now.length || enter) ? "warn" : "ok";
+    const prev = R.st;
+    Object.assign(R, { st, top, near: nearest(now), nearHit: nearest(hits), inList: lvAt(), enter, closest, r, thr });
+    // 警報音
+    if (st === "alert") {
+      const sev = { lv: top.lv, d: nearest(hits).d };
+      if (prev !== "alert") thLog("⚠ 半径" + r + "km以内に雷：" + thDir(bearing(th.site, top.p)) + " " + Math.round(top.d) + "km（活動度" + top.lv + "）");
+      if (th.ended) { /* 監視終了中は鳴らさない */ }
+      else if (th.muted && (sev.lv > th.muted.lv || sev.d < th.muted.d - TH_CLOSER_KM)) {
+        thLog("⚠ さらに近い・強い雷のため、もう一度鳴らします"); th.muted = null;
+      }
+      th.alerting = !th.ended && !th.muted;
+    } else {
+      if (prev === "alert") thLog("半径" + r + "km以内の雷がなくなりました");
+      th.muted = null; th.alerting = false;
+    }
+    if (th.alerting) thBeepOn(); else thBeepOff();
+  }
+  // 警報音
+  let thCtx = null;
+  document.addEventListener("pointerdown", () => { try { if (!thCtx) thCtx = new (window.AudioContext || window.webkitAudioContext)(); if (thCtx.state === "suspended") thCtx.resume(); } catch (e) { /* 音なし */ } }, true);
+  function thBeepOnce() {
+    if (!thCtx) return;
+    [0, 0.18, 0.36, 0.9, 1.08, 1.26].forEach((d) => {
+      const o = thCtx.createOscillator(), g = thCtx.createGain(); o.type = "sawtooth"; o.frequency.value = 1250;
+      g.gain.setValueAtTime(0.0001, thCtx.currentTime + d); g.gain.exponentialRampToValueAtTime(0.22, thCtx.currentTime + d + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, thCtx.currentTime + d + 0.14);
+      o.connect(g); g.connect(thCtx.destination); o.start(thCtx.currentTime + d); o.stop(thCtx.currentTime + d + 0.16);
+    });
+  }
+  function thBeepOn() { if (th.beepT) return; thBeepOnce(); th.beepT = setInterval(thBeepOnce, 12000); }
+  function thBeepOff() { if (th.beepT) { clearInterval(th.beepT); th.beepT = null; } }
+
+  // 監視の開始（「実行」のたびに自動で再開）・音を止める・終了
+  function thStart(site) {
+    th.site = { lat: site.lat, lon: site.lon }; th.ended = 0; th.muted = null; th.alerting = false; th.res = null; th.base = ""; th.err = ""; th.endSure = 0;
+    th.log = []; thLog("監視開始（半径" + thSet.r + "km・活動度" + thSet.lv + "以上で警報）");
+    thBeepOff(); clearInterval(th.timer);
+    th.timer = setInterval(() => thTick(false), TH_POLL_MS);
+    thRender(); thTick(true);
+  }
+  function thMute() {
+    const R = th.res; if (!R || R.st !== "alert") return;
+    th.muted = { lv: R.top.lv, d: R.nearHit.d }; th.alerting = false; thBeepOff();
+    thLog("🔕 警報音を止めました（さらに近い・強い雷が入ったら再び鳴らします）"); thRender();
+  }
+  function thEnd() {
+    if (!th.endSure) { th.endSure = Date.now(); thRender(); setTimeout(() => { if (th.endSure && Date.now() - th.endSure >= 4900) { th.endSure = 0; thRender(); } }, 5000); return; }
+    th.endSure = 0; th.ended = Date.now(); th.alerting = false; th.muted = null; thBeepOff();
+    thLog("⏹ 監視を終了しました（帰投）"); thRender();
+  }
+  function thResume() { th.ended = 0; th.muted = null; thLog("▶ 監視を再開しました"); thJudge(); thRender(); }
+
+  // 表示
+  function thMini(R) {
+    const S = 150, c = S / 2, k = (S / 2 - 6) / 22;      // 半径22km を枠いっぱいに
+    let h = '<svg class="th-mini" viewBox="0 0 ' + S + " " + S + '" width="' + S + '" height="' + S + '"><rect width="' + S + '" height="' + S + '" rx="8" fill="#13202b"/>';
+    if (R) R.now.forEach((q) => {
+      if (q.d > 22) return;
+      const b = rad(bearing(th.site, q.p)), x = c + Math.sin(b) * q.d * k, y = c - Math.cos(b) * q.d * k;
+      h += '<rect x="' + (x - 1.6).toFixed(1) + '" y="' + (y - 1.6).toFixed(1) + '" width="3.2" height="3.2" fill="' + TH_COL[q.lv] + '"/>';
+    });
+    [10, 15, 20].forEach((rr) => {
+      const on = rr === thSet.r;
+      h += '<circle cx="' + c + '" cy="' + c + '" r="' + (rr * k).toFixed(1) + '" fill="none" stroke="' + (on ? (R && R.st === "alert" ? "#ff3b30" : "#32d4ff") : "#3d5064") + '" stroke-width="' + (on ? 2 : 1) + '"' + (on ? "" : ' stroke-dasharray="3 3"') + "/>";
+    });
+    h += '<circle cx="' + c + '" cy="' + c + '" r="3.5" fill="#ff3b30"/><text x="' + c + '" y="12" text-anchor="middle" font-size="10" fill="#b3c2d1">N</text></svg>';
+    return h;
+  }
+  function thRender() {
+    const box = $("thBand"), top = $("thAlert"); if (!box) return;
+    if (!th.site) { box.innerHTML = ""; box.className = "th-band hidden"; if (top) top.classList.add("hidden"); return; }
+    const R = th.res, r = thSet.r;
+    const seg = '<span class="th-seg">' + [10, 15, 20].map((v) => '<button type="button" data-thr="' + v + '"' + (v === r ? ' class="on"' : "") + ">" + v + "km</button>").join("") + "</span>";
+    const where = (q) => thDir(bearing(th.site, q.p)) + " " + Math.max(1, Math.round(q.d)) + "km";
+    const upd = R ? "気象庁 雷ナウキャスト " + thHm(R.at) : "";
+    let cls = "ok", head = "", line = "";
+    if (th.err && !R) { cls = "err"; head = "⚡ 雷の情報を取得できません"; line = esc(th.err); }
+    else if (!R) { cls = "wait"; head = "⚡ 雷の情報を取得中…"; }
+    else if (R.st === "alert") { cls = "alert"; head = "⚡ 半径" + r + "km以内に雷：" + where(R.top) + "（活動度" + R.top.lv + " " + TH_LV[R.top.lv] + "）"; }
+    else if (R.st === "warn") {
+      cls = "warn";
+      const inWeak = R.now.filter((q) => q.d <= r);
+      if (inWeak.length) { const q = inWeak.reduce((a, b) => (b.lv > a.lv ? b : a)); head = "⚡ 半径内に弱い雷"; line = where(q) + "（活動度" + q.lv + "）"; }
+      else if (R.near) { head = "⚡ 半径外に雷"; line = where(R.near) + "（活動度" + R.near.lv + "）"; }
+      else head = "⚡ 雷が近づく見込み";
+      if (R.enter) line += (line ? "・" : "") + R.enter.min + "分後に半径内（" + Math.round(R.enter.d) + "km）の見込み";
+      else if (R.closest && R.closest.d < TH_SCAN_KM) line += (line ? "・" : "") + "1時間以内に最も近づいて " + Math.round(R.closest.d) + "km の見込み";
+    } else { head = "⚡ 雷なし"; line = "1時間先まで半径内に入る見込みなし"; }
+    if (th.ended) cls += " ended";
+    if (th.err && R) line += '　<span class="th-bad">⚠ 最新の取得に失敗（' + esc(th.err) + "）</span>";
+    const btns = (R && R.st === "alert" && !th.ended ? (th.muted ? '<span class="th-muted">🔕 音を止めています（悪化したら鳴らします）</span>' : '<button type="button" class="btn th-b" data-tha="mute">🔕 音を止める</button>') : "") +
+      (th.ended ? '<button type="button" class="btn th-b" data-tha="resume">▶ 監視を再開</button>'
+        : '<button type="button" class="btn th-b th-end" data-tha="end">' + (th.endSure ? "⏹ 本当に終了（もう一度押す）" : "⏹ 監視を終了（帰投）") + "</button>");
+    let h = '<div class="th-row"><b class="th-head">' + head + "</b>" + (cls.indexOf("alert") === 0 ? "" : '<span class="th-r">救助現場から半径</span>' + seg + "<span>以内</span>") +
+      (line ? '<span class="th-line">' + line + "</span>" : "") +
+      (th.ended ? '<span class="th-endtag">監視終了 ' + thHm(th.ended) + "（帰投）・音は鳴りません</span>" : "") +
+      '<span class="th-upd">' + upd + "</span>" +
+      (R && R.st === "alert" ? "" : '<button type="button" class="btn mini th-more" data-tha="more">' + (th.open ? "閉じる ▴" : "詳しく ▾") + "</button>") + "</div>";
+    const big = R && R.st === "alert";
+    if (big || th.open) {
+      const lst = R ? (R.inList || []).map((q) => "<div>" + where(q) + "：活動度" + q.lv + "（" + TH_LV[q.lv] + "）</div>").join("") : "";
+      const fc = R ? (R.enter ? R.enter.min + "分後に半径内（" + Math.round(R.enter.d) + "km）に入る見込み" : R.closest ? "1時間以内に最も近づいて " + Math.round(R.closest.d) + "km の見込み（活動度" + thSet.lv + "以上）" : R.st === "alert" ? "10分後以降は " + TH_SCAN_KM + "km 以内に活動度" + thSet.lv + "以上の見込みなし（弱まる・離れる見込み）" : "1時間先まで " + TH_SCAN_KM + "km 以内に活動度" + thSet.lv + "以上の見込みなし") : "";
+      h += '<div class="th-detail">' + thMini(R) + '<div class="th-info">' +
+        (big ? '<div class="th-r2">' + seg + "</div>" : "") +
+        (lst ? '<div class="th-lst"><b>半径' + r + "km以内</b>" + lst + "</div>" : '<div class="muted">半径' + r + "km以内に雷はありません" + (R && R.near ? "（いちばん近い雷：" + where(R.near) + "・活動度" + R.near.lv + "）" : "") + "</div>") +
+        (fc ? '<div class="muted">予測：' + fc + "</div>" : "") +
+        '<div class="th-opt">警報を出す強さ：<span class="th-seg">' + [1, 2].map((v) => '<button type="button" data-thl="' + v + '"' + (v === thSet.lv ? ' class="on"' : "") + ">活動度" + v + "以上</button>").join("") + "</span></div>" +
+        '<div class="th-btns">' + btns + "</div>" +
+        (th.log.length ? '<details class="th-log"><summary>記録（' + th.log.length + "件）</summary>" + th.log.map((t) => "<div>" + esc(t) + "</div>").join("") + "</details>" : "") +
+        '<div class="muted">' + upd + "（10分ごとに更新。最大10分ほど遅れます）　" +
+        '<a href="https://www.jma.go.jp/bosai/nowc/#zoom:10/lat:' + th.site.lat.toFixed(4) + "/lon:" + th.site.lon.toFixed(4) + '/colordepth:normal/elements:thns" target="_blank" rel="noopener">気象庁の雷活動度を開く</a>　' +
+        "判断の補助です。最終判断は気象情報・目視で行ってください</div></div></div>";
+    } else if (th.ended) h += '<div class="th-btns th-btns-s"><button type="button" class="btn th-b" data-tha="resume">▶ 監視を再開</button></div>';
+    box.className = "th-band card " + cls;
+    box.innerHTML = h;
+    // 画面上部の赤い帯（半径内の雷・監視中）
+    if (top) {
+      const show = !!(R && R.st === "alert" && !th.ended);
+      top.classList.toggle("hidden", !show);
+      requestAnimationFrame(() => { document.body.style.paddingTop = show ? top.offsetHeight + "px" : ""; });   // 上の帯の分だけ画面を下げる
+      if (show) top.innerHTML = "<b>⚡ 雷：救助現場の" + where(R.top) + "（活動度" + R.top.lv + " " + TH_LV[R.top.lv] + "）</b>" +
+        (th.muted ? '<span class="th-muted">🔕 音を止めています</span>' : '<button type="button" class="btn th-b" data-tha="mute">🔕 音を止める</button>') +
+        '<button type="button" class="btn th-b th-end" data-tha="end">' + (th.endSure ? "⏹ 本当に終了（もう一度押す）" : "⏹ 監視を終了（帰投）") + "</button>";
+    }
+    const t0 = document.title.replace(/^⚡ 雷 — /, "");
+    document.title = R && R.st === "alert" && !th.ended ? "⚡ 雷 — " + t0 : t0;
+  }
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest && e.target.closest("[data-thr],[data-thl],[data-tha]");
+    if (!b || !th.site) return;
+    if (b.dataset.thr) { thSet.r = +b.dataset.thr; thSave(); thLog("半径を" + thSet.r + "kmに変更"); thJudge(); thRender(); }
+    else if (b.dataset.thl) { thSet.lv = +b.dataset.thl; thSave(); thLog("警報を活動度" + thSet.lv + "以上に変更"); thJudge(); thRender(); }
+    else if (b.dataset.tha === "mute") thMute();
+    else if (b.dataset.tha === "end") thEnd();
+    else if (b.dataset.tha === "resume") thResume();
+    else if (b.dataset.tha === "more") { th.open = !th.open; thRender(); }
+  });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && th.site) thTick(false); });
+
   async function loadWx(st) {
     const my = ++wxS.seq;
     wxS.st = st;
@@ -4847,6 +5107,8 @@
    *   速度：進入速度（kt）と再生速度（倍速）で再生時間が変わる
    * ------------------------------------------------------------------ */
   const APR_NM = 1, APR_END_FT = 200, APR_KEY = "heliBriefing.approach.v1";
+  // 直上に着いたあと、真下を見ながら垂直に上昇して止まる（12/1 ユーザー指定）
+  const APR_CLIMB_FT = 1500, APR_CLIMB_FPM = 3000, APR_TURN_SEC = 3;   // 12/2 上昇を3倍（1000→3000ft/min）
   const toMag = (t) => (t - CFG.magneticVariation + 360) % 360;
   const toTrue = (m) => (m + CFG.magneticVariation + 360) % 360;
   const brg3 = (d) => String(Math.round(((d % 360) + 360) % 360) || 360).padStart(3, "0") + "°";
@@ -4886,7 +5148,9 @@
     const mmss = (s) => Math.floor(s / 60) + "分" + pad2(Math.round(s % 60)) + "秒";
     $("aprSum").innerHTML = "進入針路 <b>" + brg3(toMag(P.c.crs)) + "M</b>（" + P.c.label + "、真方位 " + brg3(P.c.crs) + "）　開始点：救助現場の <b>" + brg3(toMag((P.c.crs + 180) % 360)) + "M・1.0NM</b><br>" +
       "高度 <b>" + P.startFt + "ft → " + APR_END_FT + "ft</b>（救助現場の上）　降下角 約<b>" + P.deg.toFixed(1) + "°</b>　降下率 約<b>" + Math.round(P.fpm) + "ft/min</b><br>" +
-      "所要 <b>" + mmss(P.sec) + "</b>（" + P.kt + "kt）　再生 <b>" + mmss(P.sec / P.play) + "</b>（×" + P.play + "）" +
+      "直上に着いたあと、真下を見ながら垂直に <b>" + APR_CLIMB_FT + "ft</b>（救助現場の上）まで上昇して停止（" + APR_CLIMB_FPM + "ft/min）<br>" +
+      "所要 <b>" + mmss(P.sec) + "</b>（" + P.kt + "kt）＋上昇 <b>" + mmss((APR_CLIMB_FT - APR_END_FT) / APR_CLIMB_FPM * 60) + "</b>　再生 <b>" +
+        mmss((P.sec + (APR_CLIMB_FT - APR_END_FT) / APR_CLIMB_FPM * 60) / P.play) + "</b>（×" + P.play + "）" +
       (P.siteM === null ? '<br><span class="bad">⚠ 救助現場の標高を取得できていません。高度は標高0mとして作ります</span>' : "　救助現場の標高 " + fmtNum(P.siteM * FT_PER_M, 0) + "ft");
     aprTerrainCheck(st, P);
   }
@@ -4955,10 +5219,16 @@
     const segSec = (P.sec / N) / P.play;
     let pl = "<gx:FlyTo><gx:duration>4</gx:duration><gx:flyToMode>bounce</gx:flyToMode>" + cam(keys[0]) + "</gx:FlyTo><gx:Wait><gx:duration>1.5</gx:duration></gx:Wait>";
     for (let i = 1; i <= N; i++) pl += "<gx:FlyTo><gx:duration>" + segSec.toFixed(2) + "</gx:duration><gx:flyToMode>smooth</gx:flyToMode>" + cam(keys[i]) + "</gx:FlyTo>";
+    // 直上で真下を向き（APR_TURN_SEC 秒）、そのまま垂直に APR_CLIMB_FT まで上昇して止まる
+    const top = siteM + APR_CLIMB_FT * ft2m, low = keys[N].altM, climbSec = (APR_CLIMB_FT - APR_END_FT) / APR_CLIMB_FPM * 60;
+    const over = (altM) => ({ p: keys[N].p, altM, tilt: 0 });
+    pl += "<gx:FlyTo><gx:duration>" + (APR_TURN_SEC / Math.max(1, P.play / 4)).toFixed(2) + "</gx:duration><gx:flyToMode>smooth</gx:flyToMode>" + cam(over(low)) + "</gx:FlyTo>";
+    const NC = 12;
+    for (let i = 1; i <= NC; i++) pl += "<gx:FlyTo><gx:duration>" + (climbSec / NC / P.play).toFixed(2) + "</gx:duration><gx:flyToMode>smooth</gx:flyToMode>" + cam(over(low + (top - low) * i / NC)) + "</gx:FlyTo>";
     pl += "<gx:Wait><gx:duration>5</gx:duration></gx:Wait>";
     const siteName = esc(kmlSafe((siteMeta && siteMeta.name) || "救助現場"));
-    const desc = esc(kmlSafe("進入針路 " + brg3(toMag(P.c.crs)) + "M（" + P.c.label + "）／高度 " + P.startFt + "ft→" + APR_END_FT + "ft（救助現場の上）／" + P.kt + "kt／再生×" + P.play));
-    const line = keys.map((k) => n6(k.p.lon) + "," + n6(k.p.lat) + "," + n1(k.altM)).join(" ");
+    const desc = esc(kmlSafe("進入針路 " + brg3(toMag(P.c.crs)) + "M（" + P.c.label + "）／高度 " + P.startFt + "ft→" + APR_END_FT + "ft（救助現場の上）→ 真下を見ながら垂直上昇 " + APR_CLIMB_FT + "ft／" + P.kt + "kt／再生×" + P.play));
+    const line = keys.map((k) => n6(k.p.lon) + "," + n6(k.p.lat) + "," + n1(k.altM)).concat([n6(keys[N].p.lon) + "," + n6(keys[N].p.lat) + "," + n1(top)]).join(" ");
     return '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2"><Document>' +
       "<name>アプローチ " + siteName + "</name><open>1</open><description>" + desc + "</description>" +
       '<Style id="apr"><LineStyle><color>ff00d6ff</color><width>4</width></LineStyle><PolyStyle><color>4000d6ff</color></PolyStyle></Style>' +

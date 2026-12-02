@@ -139,6 +139,7 @@
   </section>
 
   <!-- ================= 結果 ================= -->
+  <div class="th-alert hidden" id="thAlert" role="alert"></div>
   <section id="results" class="hidden">
     <div class="oneway-banner hidden" id="oneWayBanner"></div>
 
@@ -147,7 +148,7 @@
       <button type="button" class="btn ghost pc-only" id="kmlHelpBtn" title="ダウンロード後に Google Earth Pro を自動で開く設定">❓ 自動で開く設定</button>
       <button type="button" class="btn ghost" id="kmlSimpleBtn" title="地点と地表ルートのみの軽量版">KML 簡易版</button>
       <span class="alt-tb" id="altTb" title="巡航高度：この高度の風（気象庁MSM）で各区間の所要時間を計算"></span>
-      <button type="button" class="btn kml pc-only" id="aprBtn" title="救助現場の手前1NMから現場上空200ftまでのアプローチを Google Earth Pro で再生するKML">🎬 アプローチ動画</button>
+      <button type="button" class="btn kml pc-only" id="aprBtn" title="救助現場の手前1NMから現場上空200ftまで進入し、真下を見ながら1500ftまで垂直に上昇するアプローチを Google Earth Pro で再生するKML">🎬 アプローチ動画</button>
       <button type="button" class="btn send pc-only" id="cloudSendBtn" title="ナビアプリ・iPadのブリーフィングアプリへインターネット経由で送信し、受信を確認する">📡 ナビへ送信</button>
       <button type="button" class="btn ipad" id="ipadQrBtn" title="救助現場までのルート（経由地・順番）をiPadアプリへ渡すQRコード">📱 iPad連携QR</button>
       <a class="btn ghost" id="geWebBtn" target="_blank" rel="noopener">🌐 ブラウザ版 Google Earth で現場を開く</a>
@@ -191,6 +192,9 @@
       </div>
       <div id="hospUndecided" class="undecided">搬送先：未定</div>
     </div>
+
+    <!-- 雷の監視（気象庁 雷ナウキャスト） -->
+    <div class="th-band hidden" id="thBand"></div>
 
     <!-- 気象 -->
     <div class="card wx" id="wxCard">
