@@ -3309,7 +3309,7 @@
   const thHm = (ms) => { const d = new Date(ms); return pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
   const thUtc = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12), +s.slice(12, 14) || 0);
   const thDir = (b) => DIR16[Math.round(b / 22.5) % 16];
-  function thLog(t) { th.log.unshift(thHm(Date.now()) + "　" + t); th.log.length = Math.min(th.log.length, 30); }
+  function thLog(t) { if (th.test && t.indexOf("🧪") !== 0) t = "【テスト】" + t; th.log.unshift(thHm(Date.now()) + "　" + t); th.log.length = Math.min(th.log.length, 30); }
 
   // 画素の色 → 活動度（0＝なし）。config.js の thunderColors [[r,g,b,活動度],…] があればそれに一番近い色で判定
   function thLevel(r, g, b, a) {
@@ -3366,23 +3366,27 @@
   }
   // 最新の時刻を確かめ、新しければ読み直す
   async function thTick(force) {
-    if (!th.site || th.busy) return;
-    const my = ++th.seq, site = th.site;
+    const site = thRealSite();
+    if (!site || th.busy) return;
+    const my = ++th.seq;
     th.busy = true;
     try {
       const tt = await fetchJson(TH_BASE + "targetTimes_N3.json?_=" + Date.now(), 10000);
       const list = (Array.isArray(tt) ? tt : []).filter((e) => e && e.basetime && e.validtime && (e.elements || []).indexOf("thns") >= 0);
       if (!list.length) throw new Error("雷の時刻一覧がありません");
       const base = list.map((e) => e.basetime).sort().pop();
-      if (!force && base === th.base && th.res) { th.err = ""; return; }
+      if (!force && base === th.base && (th.test ? th.test.saved.res : th.res)) { th.err = ""; return; }
       const vts = Array.from(new Set(list.filter((e) => e.basetime === base).map((e) => e.validtime))).sort();
       const all = await Promise.all(vts.map((v) => thCells(base, v, site)));
-      if (my !== th.seq || site !== th.site) return;
+      if (my !== th.seq || site !== thRealSite()) return;
       const now = all[vts.indexOf(base)] || all[0] || [];
       const fc = vts.map((v, i) => ({ t: thUtc(v), min: (thUtc(v) - thUtc(base)) / 60000, cells: all[i] })).filter((f) => f.min > 0);
       th.base = base; th.err = "";
-      th.res = { at: thUtc(base), now, fc };
-      thJudge();
+      const res = { at: thUtc(base), now, fc };
+      if (th.test) {                              // テスト中：本物の結果は裏で保持。本物の警報なら即テストを中止
+        th.test.saved.res = res;
+        if (now.some((c) => c.d <= thSet.r && c.lv >= thSet.lv)) { thTestStop("real"); return; }
+      } else { th.res = res; thJudge(); }
     } catch (e) {
       if (my === th.seq) { th.err = e.message || String(e); }
     } finally {
@@ -3427,20 +3431,25 @@
   // 警報音
   let thCtx = null;
   document.addEventListener("pointerdown", () => { try { if (!thCtx) thCtx = new (window.AudioContext || window.webkitAudioContext)(); if (thCtx.state === "suspended") thCtx.resume(); } catch (e) { /* 音なし */ } }, true);
+  // 警報音：長いブザー「ブーーーッ・ブーーーッ」（12/2 ユーザー選択 B。低い2音を重ねてうなりを出す）
   function thBeepOnce() {
     if (!thCtx) return;
-    [0, 0.18, 0.36, 0.9, 1.08, 1.26].forEach((d) => {
-      const o = thCtx.createOscillator(), g = thCtx.createGain(); o.type = "sawtooth"; o.frequency.value = 1250;
-      g.gain.setValueAtTime(0.0001, thCtx.currentTime + d); g.gain.exponentialRampToValueAtTime(0.22, thCtx.currentTime + d + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, thCtx.currentTime + d + 0.14);
-      o.connect(g); g.connect(thCtx.destination); o.start(thCtx.currentTime + d); o.stop(thCtx.currentTime + d + 0.16);
+    const t = thCtx.currentTime + 0.05, v = 0.3;
+    [0, 1.9].forEach((d) => {
+      const t0 = t + d, dur = 1.5, g = thCtx.createGain();
+      g.connect(thCtx.destination);
+      g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(v, t0 + 0.02);
+      g.gain.setValueAtTime(v, t0 + dur - 0.04); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      [150, 153].forEach((f) => { const o = thCtx.createOscillator(); o.type = "square"; o.frequency.value = f; o.connect(g); o.start(t0); o.stop(t0 + dur + 0.02); });
     });
   }
-  function thBeepOn() { if (th.beepT) return; thBeepOnce(); th.beepT = setInterval(thBeepOnce, 12000); }
+  const TH_BEEP_SEC = Math.max(4, +CFG.thunderBeepSec || 6);   // 繰り返しの間隔（秒）
+  function thBeepOn() { if (th.beepT) return; thBeepOnce(); th.beepT = setInterval(thBeepOnce, TH_BEEP_SEC * 1000); }
   function thBeepOff() { if (th.beepT) { clearInterval(th.beepT); th.beepT = null; } }
 
   // 監視の開始（「実行」のたびに自動で再開）・音を止める・終了
   function thStart(site) {
+    if (th.test) thTestStop("quiet");
     th.site = { lat: site.lat, lon: site.lon }; th.ended = 0; th.muted = null; th.alerting = false; th.res = null; th.base = ""; th.err = ""; th.endSure = 0;
     th.log = []; thLog("監視開始（半径" + thSet.r + "km・活動度" + thSet.lv + "以上で警報）");
     thBeepOff(); clearInterval(th.timer);
@@ -3449,15 +3458,121 @@
   }
   function thMute() {
     const R = th.res; if (!R || R.st !== "alert") return;
+    thTestPoke();
     th.muted = { lv: R.top.lv, d: R.nearHit.d }; th.alerting = false; thBeepOff();
     thLog("🔕 警報音を止めました（さらに近い・強い雷が入ったら再び鳴らします）"); thRender();
   }
   function thEnd() {
+    thTestPoke();
     if (!th.endSure) { th.endSure = Date.now(); thRender(); setTimeout(() => { if (th.endSure && Date.now() - th.endSure >= 4900) { th.endSure = 0; thRender(); } }, 5000); return; }
     th.endSure = 0; th.ended = Date.now(); th.alerting = false; th.muted = null; thBeepOff();
     thLog("⏹ 監視を終了しました（帰投）"); thRender();
   }
   function thResume() { th.ended = 0; th.muted = null; thLog("▶ 監視を再開しました"); thJudge(); thRender(); }
+
+  /* 警報のテスト（12/2 追加・案3）
+   *  🧪 警報テスト：模擬の雷を救助現場（実行前は拠点）の近くに置き、本番と同じ赤い帯・警報音を出す。3分で自動終了
+   *  🎓 雷警報の体験：雷なし → 半径外（橙）→ 半径内（赤・音）→ 音を止める → さらに近づき再鳴動 → 監視を終了 を順に体験
+   *  ・表示・記録・タブ名に「【テスト】」。本物の監視は裏で続け、本物の警報なら即テストを中止して本物を出す
+   *  ・本物の警報中は始めない。気象庁のデータ・設定・送信には影響しない */
+  const TH_TEST_MS = 3 * 60 * 1000, TH_TEST_BRG = 240;
+  const TH_TOUR = [
+    ["雷がないとき", "緑の帯だけが出ます。音は鳴りません。"],
+    ["半径の外に雷・近づく見込み", "橙の帯で知らせます（音は鳴りません）。何分後に半径内に入る見込みかも表示します。"],
+    ["半径の内に雷 → 警報", "画面の上に赤い帯が出て、画面のふちが赤く光り、ブザー（ブーーーッ）が6秒ごとに鳴ります。タブ名にも「⚡ 雷」が付きます。"],
+    ["音を止める", "赤い帯の「🔕 音を止める」を押してください。ブザーとふちの光が止まり、赤い帯は残ります。"],
+    ["さらに近づいた・強くなった", "止めた時より3km以上近づいた（または強くなった）ので、もう一度警報音が鳴ります。"],
+    ["監視を終了（帰投）", "帰投を決めたら「⏹ 監視を終了（帰投）」を2回押します。以後は音が鳴らず、表示だけ続きます。"],
+    ["体験は以上です", "本番では「▶ 実行」を押すたびに監視が自動で始まります。「✕ テストを終了」で元の状態に戻ります。"],
+  ];
+  const thRealSite = () => (th.test ? th.test.saved.site : th.site);
+  const thRealAlert = () => !th.test && th.res && th.res.st === "alert" && !th.ended;
+  function thCluster(d, lv) {                       // 模擬の雷のかたまり（中心＋周りの弱い格子）
+    const out = [], c = th.site;
+    // [外側へ km, 横へ km, 活動度]：弱い格子は外側に置く（いちばん近い雷＝設定した強さになるように）
+    [[0, 0, lv], [0, 0.9, lv], [0, -0.9, lv], [1, 0, lv - 1], [1, 1.2, lv - 1], [2, 0, lv - 2]].forEach(([dx, dy, l]) => {
+      if (l < 1) return;
+      const p = destPoint(destPoint(c, TH_TEST_BRG, d + dx), TH_TEST_BRG + 90, dy);
+      out.push({ d: distKm(c, p), lv: l, p });
+    });
+    return out;
+  }
+  function thTestData(step) {
+    const r = thSet.r, at = Date.now();
+    if (th.test.kind === "quick") return { at, now: thCluster(Math.min(8, r - 3), 3), fc: [] };
+    if (step === 0) return { at, now: [], fc: [] };
+    if (step === 1) return { at, now: thCluster(r + 10, 2), fc: [{ t: at + 20 * 60000, min: 20, cells: thCluster(r - 3, 3) }] };
+    if (step <= 3) return { at, now: thCluster(r - 4, 3), fc: [] };
+    return { at, now: thCluster(Math.max(2, r - 9), 3), fc: [] };
+  }
+  function thTestPoke() { if (th.test) th.test.until = Date.now() + TH_TEST_MS; }
+  function thTestMenu() {
+    if (thRealAlert()) { toast("本物の雷の警報が出ているため、テストはできません", true); return; }
+    th.menu = true; thTestPanel();
+  }
+  function thTestStart(kind) {
+    if (thRealAlert()) { toast("本物の雷の警報が出ているため、テストはできません", true); return; }
+    if (th.test) thTestStop("quiet");
+    th.menu = false;
+    const saved = { site: th.site, res: th.res, muted: th.muted, ended: th.ended, alerting: th.alerting, endSure: th.endSure };
+    thBeepOff();
+    th.test = { kind, step: 0, saved, until: Date.now() + TH_TEST_MS, iv: null };
+    th.site = saved.site || { lat: baseP.lat, lon: baseP.lon, pre: true };
+    th.ended = 0; th.muted = null; th.alerting = false; th.endSure = 0; th.res = null;
+    thLog("🧪【テスト】" + (kind === "quick" ? "警報テストを開始" : "雷警報の体験を開始") + "（模擬データ。" + (saved.site ? "救助現場" : "拠点") + "の周り）");
+    try { if (!thCtx) thCtx = new (window.AudioContext || window.webkitAudioContext)(); if (thCtx.state === "suspended") thCtx.resume(); } catch (e) { /* 音なし */ }
+    th.test.iv = setInterval(() => {
+      if (!th.test) return;
+      const left = Math.max(0, Math.ceil((th.test.until - Date.now()) / 1000)), el = $("thTestLeft");
+      if (!left) thTestStop("time"); else if (el) el.textContent = Math.floor(left / 60) + ":" + pad2(left % 60);
+    }, 1000);
+    thTestGo(0);
+    if (!th.site.pre) { const bd = $("thBand"); if (bd) bd.scrollIntoView({ block: "center", behavior: "smooth" }); }
+  }
+  function thTestGo(step) {
+    const T = th.test; if (!T) return;
+    T.step = Math.max(0, Math.min(TH_TOUR.length - 1, step)); thTestPoke();
+    if (T.kind === "tour" && T.step <= 2) { th.ended = 0; th.muted = null; th.endSure = 0; }
+    th.res = thTestData(T.step);
+    thJudge(); thTestPanel(); thRender();
+  }
+  function thTestStop(why) {
+    const T = th.test;
+    if (!T) { th.menu = false; thTestPanel(); return; }
+    clearInterval(T.iv); thBeepOff();
+    th.test = null; th.menu = false;
+    Object.assign(th, T.saved);
+    thLog(why === "real" ? "🧪【テスト】本物の雷を検知したため、テストを中止しました" : why === "time" ? "🧪【テスト】3分たったので自動で終了しました" : "🧪【テスト】テストを終了しました");
+    if (th.res) thJudge();
+    thRender(); thTestPanel();
+    if (why === "real") toast("⚡ 本物の雷を検知したため、テストを中止しました", true);
+    else if (why === "time") toast("雷警報のテストを自動で終了しました");
+  }
+  // テストの案内（画面右下に固定）
+  function thTestPanel() {
+    let el = $("thTest");
+    if (!th.test && !th.menu) { if (el) el.remove(); return; }
+    if (!el) { el = document.createElement("div"); el.id = "thTest"; el.className = "th-test"; document.body.appendChild(el); }
+    let h = '<div class="th-test-h"><b>🧪 雷警報のテスト</b><button type="button" class="btn mini" data-tha="tstop">✕ テストを終了</button></div>';
+    if (!th.test) {
+      h += '<div class="th-test-b">本番と同じ表示・警報音を、模擬の雷で確かめます（気象庁のデータ・設定には影響しません）。' +
+        (th.site ? "" : "<br>実行前なので、拠点（" + esc(baseP.name || "") + "）の周りで模擬します。") + "</div>" +
+        '<div class="th-test-btns"><button type="button" class="btn th-b" data-tha="test">🧪 警報テスト（音と表示の確認）</button>' +
+        '<button type="button" class="btn th-b" data-tha="tour">🎓 雷警報の体験（周知・教育用）</button></div>';
+    } else {
+      const T = th.test, left = Math.max(0, Math.ceil((T.until - Date.now()) / 1000));
+      if (T.kind === "quick") h += '<div class="th-test-b"><b>警報音と画面上部の赤い帯を確認してください。</b><br>「🔕 音を止める」「⏹ 監視を終了（帰投）」も本番と同じに操作できます。</div>';
+      else {
+        const t = TH_TOUR[T.step];
+        h += '<div class="th-test-b"><div class="th-test-step">' + (T.step + 1) + " / " + TH_TOUR.length + "　<b>" + t[0] + "</b></div>" + t[1] + "</div>" +
+          '<div class="th-test-btns"><button type="button" class="btn" data-tha="tprev"' + (T.step ? "" : " disabled") + ">◀ 戻る</button>" +
+          (T.step < TH_TOUR.length - 1 ? '<button type="button" class="btn primary" data-tha="tnext">次へ ▶</button>' : "") + "</div>";
+      }
+      h += '<div id="thTestBand"></div><div class="th-test-f">模擬データです（本物の監視は裏で続けています）。操作がないまま <b id="thTestLeft">' + Math.floor(left / 60) + ":" + pad2(left % 60) + "</b> で自動終了</div>";
+    }
+    el.innerHTML = h;
+    if (th.test && th.site && th.site.pre) thRender();   // 実行前は帯をこの中に表示
+  }
 
   // 表示
   function thMini(R) {
@@ -3476,12 +3591,14 @@
     return h;
   }
   function thRender() {
-    const box = $("thBand"), top = $("thAlert"); if (!box) return;
-    if (!th.site) { box.innerHTML = ""; box.className = "th-band hidden"; if (top) top.classList.add("hidden"); return; }
+    const pre = !!(th.test && th.site && th.site.pre), box = pre ? $("thTestBand") : $("thBand"), top = $("thAlert"); if (!box) return;
+    if (pre && $("thBand")) { $("thBand").innerHTML = ""; $("thBand").className = "th-band hidden"; }
+    if (!th.site) { box.innerHTML = ""; box.className = "th-band hidden"; if (top) top.classList.add("hidden"); thTitle(false); return; }
+    const TT = th.test ? "🧪【テスト】" : "";
     const R = th.res, r = thSet.r;
     const seg = '<span class="th-seg">' + [10, 15, 20].map((v) => '<button type="button" data-thr="' + v + '"' + (v === r ? ' class="on"' : "") + ">" + v + "km</button>").join("") + "</span>";
     const where = (q) => thDir(bearing(th.site, q.p)) + " " + Math.max(1, Math.round(q.d)) + "km";
-    const upd = R ? "気象庁 雷ナウキャスト " + thHm(R.at) : "";
+    const upd = th.test ? "【テスト】模擬データ" : R ? "気象庁 雷ナウキャスト " + thHm(R.at) : "";
     let cls = "ok", head = "", line = "";
     if (th.err && !R) { cls = "err"; head = "⚡ 雷の情報を取得できません"; line = esc(th.err); }
     else if (!R) { cls = "wait"; head = "⚡ 雷の情報を取得中…"; }
@@ -3496,11 +3613,12 @@
       else if (R.closest && R.closest.d < TH_SCAN_KM) line += (line ? "・" : "") + "1時間以内に最も近づいて " + Math.round(R.closest.d) + "km の見込み";
     } else { head = "⚡ 雷なし"; line = "1時間先まで半径内に入る見込みなし"; }
     if (th.ended) cls += " ended";
+    if (th.test) { cls += " test"; head = TT + head; }
     if (th.err && R) line += '　<span class="th-bad">⚠ 最新の取得に失敗（' + esc(th.err) + "）</span>";
     const btns = (R && R.st === "alert" && !th.ended ? (th.muted ? '<span class="th-muted">🔕 音を止めています（悪化したら鳴らします）</span>' : '<button type="button" class="btn th-b" data-tha="mute">🔕 音を止める</button>') : "") +
       (th.ended ? '<button type="button" class="btn th-b" data-tha="resume">▶ 監視を再開</button>'
         : '<button type="button" class="btn th-b th-end" data-tha="end">' + (th.endSure ? "⏹ 本当に終了（もう一度押す）" : "⏹ 監視を終了（帰投）") + "</button>");
-    let h = '<div class="th-row"><b class="th-head">' + head + "</b>" + (cls.indexOf("alert") === 0 ? "" : '<span class="th-r">救助現場から半径</span>' + seg + "<span>以内</span>") +
+    let h = '<div class="th-row"><b class="th-head">' + head + "</b>" + (cls.indexOf("alert") === 0 ? "" : '<span class="th-r">' + (pre ? "拠点" : "救助現場") + "から半径</span>" + seg + "<span>以内</span>") +
       (line ? '<span class="th-line">' + line + "</span>" : "") +
       (th.ended ? '<span class="th-endtag">監視終了 ' + thHm(th.ended) + "（帰投）・音は鳴りません</span>" : "") +
       '<span class="th-upd">' + upd + "</span>" +
@@ -3515,6 +3633,7 @@
         (fc ? '<div class="muted">予測：' + fc + "</div>" : "") +
         '<div class="th-opt">警報を出す強さ：<span class="th-seg">' + [1, 2].map((v) => '<button type="button" data-thl="' + v + '"' + (v === thSet.lv ? ' class="on"' : "") + ">活動度" + v + "以上</button>").join("") + "</span></div>" +
         '<div class="th-btns">' + btns + "</div>" +
+        (th.test || big ? "" : '<div class="th-btns"><button type="button" class="btn mini" data-tha="test">🧪 警報テスト</button><button type="button" class="btn mini" data-tha="tour">🎓 雷警報の体験</button><span class="muted">（模擬の雷で表示・警報音を確かめます）</span></div>') +
         (th.log.length ? '<details class="th-log"><summary>記録（' + th.log.length + "件）</summary>" + th.log.map((t) => "<div>" + esc(t) + "</div>").join("") + "</details>" : "") +
         '<div class="muted">' + upd + "（10分ごとに更新。最大10分ほど遅れます）　" +
         '<button type="button" class="btn mini" data-tha="jma" title="別のウィンドウで開きます（閉じてもブリーフィングは閉じません）">🗗 気象庁の雷活動度を開く（別ウィンドウ）</button>　' +
@@ -3526,17 +3645,33 @@
     if (top) {
       const show = !!(R && R.st === "alert" && !th.ended);
       top.classList.toggle("hidden", !show);
+      // 画面のふちを赤く光らせる（12/2 ユーザー選択 3）：音が鳴っている間だけ。音を止める・監視終了で止める
+      let edge = $("thEdge");
+      if (!edge) { edge = document.createElement("div"); edge.id = "thEdge"; edge.className = "th-edge"; document.body.appendChild(edge); }
+      edge.classList.toggle("on", show && !th.muted);
       requestAnimationFrame(() => { document.body.style.paddingTop = show ? top.offsetHeight + "px" : ""; });   // 上の帯の分だけ画面を下げる
-      if (show) top.innerHTML = "<b>⚡ 雷：救助現場の" + where(R.top) + "（活動度" + R.top.lv + " " + TH_LV[R.top.lv] + "）</b>" +
+      top.classList.toggle("test", !!th.test);
+      if (show) top.innerHTML = "<b>" + TT + "⚡ 雷：" + (pre ? "拠点" : "救助現場") + "の" + where(R.top) + "（活動度" + R.top.lv + " " + TH_LV[R.top.lv] + "）</b>" +
         (th.muted ? '<span class="th-muted">🔕 音を止めています</span>' : '<button type="button" class="btn th-b" data-tha="mute">🔕 音を止める</button>') +
         '<button type="button" class="btn th-b th-end" data-tha="end">' + (th.endSure ? "⏹ 本当に終了（もう一度押す）" : "⏹ 監視を終了（帰投）") + "</button>";
     }
-    const t0 = document.title.replace(/^⚡ 雷 — /, "");
-    document.title = R && R.st === "alert" && !th.ended ? "⚡ 雷 — " + t0 : t0;
+    thTitle(R && R.st === "alert" && !th.ended);
+  }
+  function thTitle(on) {
+    const t0 = document.title.replace(/^⚡(【テスト】)? 雷 — /, "");
+    document.title = on ? "⚡" + (th.test ? "【テスト】" : "") + " 雷 — " + t0 : t0;
   }
   document.addEventListener("click", (e) => {
     const b = e.target.closest && e.target.closest("[data-thr],[data-thl],[data-tha]");
-    if (!b || !th.site) return;
+    if (!b) return;
+    const a = b.dataset.tha;
+    if (a === "testmenu") return thTestMenu();
+    if (a === "test") return thTestStart("quick");
+    if (a === "tour") return thTestStart("tour");
+    if (a === "tstop") return thTestStop("user");
+    if (a === "tnext" || a === "tprev") return thTestGo(th.test.step + (a === "tnext" ? 1 : -1));
+    if (!th.site) return;
+    thTestPoke();
     if (b.dataset.thr) { thSet.r = +b.dataset.thr; thSave(); thLog("半径を" + thSet.r + "kmに変更"); thJudge(); thRender(); }
     else if (b.dataset.thl) { thSet.lv = +b.dataset.thl; thSave(); thLog("警報を活動度" + thSet.lv + "以上に変更"); thJudge(); thRender(); }
     else if (b.dataset.tha === "mute") thMute();
