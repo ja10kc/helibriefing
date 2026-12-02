@@ -3631,7 +3631,8 @@
         (big ? '<div class="th-r2">' + seg + "</div>" : "") +
         (lst ? '<div class="th-lst"><b>半径' + r + "km以内</b>" + lst + "</div>" : '<div class="muted">半径' + r + "km以内に雷はありません" + (R && R.near ? "（いちばん近い雷：" + where(R.near) + "・活動度" + R.near.lv + "）" : "") + "</div>") +
         (fc ? '<div class="muted">予測：' + fc + "</div>" : "") +
-        '<div class="th-opt">警報を出す強さ：<span class="th-seg">' + [1, 2].map((v) => '<button type="button" data-thl="' + v + '"' + (v === thSet.lv ? ' class="on"' : "") + ">活動度" + v + "以上</button>").join("") + "</span></div>" +
+        '<div class="th-opt">警報を出す強さ：<span class="th-seg">' + [1, 2].map((v) => '<button type="button" data-thl="' + v + '"' + (v === thSet.lv ? ' class="on"' : "") + ">活動度" + v + "以上</button>").join("") + "</span>" +
+          '<span class="th-lvdesc"><span><b>活動度1</b>：雷の可能性あり（今は雷がないが、今後落雷のおそれ）</span><span><b>活動度2</b>：雷あり（電光が見え雷鳴が聞こえる。落雷の可能性が高い）</span></span></div>' +
         '<div class="th-btns">' + btns + "</div>" +
         (th.test || big ? "" : '<div class="th-btns"><button type="button" class="btn mini" data-tha="test">🧪 警報テスト</button><button type="button" class="btn mini" data-tha="tour">🎓 雷警報の体験</button><span class="muted">（模擬の雷で表示・警報音を確かめます）</span></div>') +
         (th.log.length ? '<details class="th-log"><summary>記録（' + th.log.length + "件）</summary>" + th.log.map((t) => "<div>" + esc(t) + "</div>").join("") + "</details>" : "") +
