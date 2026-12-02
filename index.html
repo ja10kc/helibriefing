@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="icon" href="icon.png">
 <title>山岳救助 出動前ブリーフィング</title>
-<link rel="stylesheet" href="style.css?v=19035661">
+<link rel="stylesheet" href="style.css?v=a38ffc57">
 </head>
 <body>
 <!-- 読み込み失敗時の案内：style.css が読めれば非表示。app.js が動かないときも表示 -->
@@ -33,6 +33,7 @@
     </div>
   </div>
   <div class="top-right">
+    <button type="button" class="btn case-del" id="caseDelTop" data-casedel title="救助現場・搬送先・経由地・出発地・帰投先と結果を消して、次の事案を入力する（2回押し）">↺ 事案削除</button>
     <button type="button" class="btn app-qr-btn pc-only" id="appQrBtn" title="iPadで読み込むアプリのQRコードを表示">📱 iPadアプリQR</button>
     <button type="button" class="btn ud-btn pc-only" id="udBtn" title="登録地点・設定を、いま開いているソフトのフォルダ（USB・デスクトップなど）に保存">💾 設定を保存</button>
     <button type="button" class="btn land-imp-btn" id="landImportBtn" title="場外離着陸場の一覧表（Excel）を読み込む・入力用テンプレートをダウンロード">📥 場外一覧を読み込む</button>
@@ -44,7 +45,6 @@
 <main>
   <!-- ================= 入力 ================= -->
   <section class="panel input-panel" id="inputPanel">
-    <div class="case-del-row"><button type="button" class="btn case-del" id="caseDelTop" data-casedel title="救助現場・搬送先・経由地・出発地・帰投先と結果を消して、次の事案を入力する（2回押し）">↺ 事案削除（前の事案を消して次の事案へ）</button></div>
     <div class="field sec-box sec-site">
       <label for="siteInput"><span class="badge red">必須</span> ① 救助現場の座標</label>
       <div class="row">
@@ -590,9 +590,9 @@
 
 <script src="config.js?v=8797def2" charset="UTF-8"></script>
 <script src="userdata.js" charset="UTF-8" onerror="void 0"></script>
-<script src="share-css.js?v=5763ee69" charset="UTF-8"></script>
+<script src="share-css.js?v=76046a0e" charset="UTF-8"></script>
 <script src="hbcloud.js?v=e6749095" charset="UTF-8"></script>
-<script src="app.js?v=66e1dc0e" charset="UTF-8"></script>
+<script src="app.js?v=6be86134" charset="UTF-8"></script>
 <script>if (!window.__briefing) { var lw = document.getElementById("loadWarn"); if (lw) lw.style.setProperty("display", "block", "important"); }</script>
 </body>
 </html>

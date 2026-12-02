@@ -868,14 +868,14 @@
   $("kmlHelpClose").addEventListener("click", kmlHelpClose);
   $("kmlHelp").addEventListener("click", (e) => { if (e.target.id === "kmlHelp") kmlHelpClose(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") kmlHelpClose(); });
-  /* 事案削除（12/2：旧「新規入力」。入力画面の上と結果のツールバーの2か所。誤操作防止で2回押し）
+  /* 事案削除（12/2：旧「新規入力」。画面上部のツールバーと結果のツールバーの2か所。誤操作防止で2回押し）
    *  救助現場・搬送先・経由地・出発地・帰投先・結果を消し、雷の監視も止める。救助現場の「✕ クリア」は入力欄だけ（第2報で現場が変わるため） */
   let caseDelArm = null;
   document.querySelectorAll("[data-casedel]").forEach((b) => b.addEventListener("click", () => {
     if (caseDelArm !== b) {
       clearTimeout(caseDelArm && caseDelArm._t);
       document.querySelectorAll("[data-casedel]").forEach((x) => { x.classList.remove("arm"); if (x._lbl) x.textContent = x._lbl; });
-      caseDelArm = b; b._lbl = b._lbl || b.textContent; b.classList.add("arm"); b.textContent = "もう一度押すと事案を削除";
+      caseDelArm = b; b._lbl = b._lbl || b.textContent; b.classList.add("arm"); b.textContent = "もう一度で削除";
       b._t = setTimeout(() => { b.classList.remove("arm"); b.textContent = b._lbl; caseDelArm = null; }, 4000);
       return;
     }

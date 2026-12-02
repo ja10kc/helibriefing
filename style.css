@@ -903,3 +903,10 @@ html.hb-ov-on,html.hb-ov-on body{overflow:hidden}
 .stale-bar.hidden{display:none}
 .stale-in .btn,.stale-bar .btn{min-height:40px}
 @media print{.stale-bar{display:none!important}#results.stale>*{opacity:1!important;filter:none!important}}
+
+/* 事案削除を画面上部のツールバーへ（12/2）。押したときに幅が変わらないように */
+.top-right .case-del{min-width:9.2em;justify-content:center;text-align:center}
+@media (max-width:1500px){.top-right .case-del{font-size:.88rem;padding:6px 10px}}
+@media (max-width:1300px){.top-right{gap:6px}.top-right .btn{font-size:.8rem;padding:5px 8px}.top h1{font-size:1.15rem}.clock{font-size:1.1rem}}
+@media (max-width:1100px){.top .sub{display:none}.top h1{font-size:1rem}.clock{display:none}}
+@media (max-width:1700px){.top-right{gap:8px}.top-right .btn{font-size:.88rem;padding:6px 10px}}
