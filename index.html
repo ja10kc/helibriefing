@@ -119,7 +119,7 @@
           <div class="wp-list" id="wpList2"></div>
         </div>
         <div class="wp-group l3" data-sec="3">
-          <div class="wp-head"><span class="wp-title">区間③ 帰投：搬送先 → 帰投先</span>
+          <div class="wp-head"><span class="wp-title">区間③ 帰投：搬送先（未定なら救助現場）→ 帰投先</span>
             <button type="button" class="btn mini wp-add" data-sec="3">＋ 経由地を追加</button></div>
           <div class="wp-list" id="wpList3"></div>
         </div>
@@ -213,7 +213,8 @@
 
     <!-- ナビゲーションログ -->
     <div class="card navlog">
-      <div class="card-head">ナビゲーションログ（経由地を含む全レグ）</div>
+      <div class="card-head"><span id="navlogTtl">ナビゲーションログ</span>
+        <button type="button" class="btn mini th-more hidden" id="navlogMore" style="margin-left:auto" title="経由地を含むすべてのレグを表示">詳しく ▾</button></div>
       <div class="navlog-wrap"><table id="navlog"></table></div>
     </div>
 

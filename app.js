@@ -839,9 +839,9 @@
     tag.textContent = oneWay ? (h.empty ? "片道（帰投しない）：" + depNm + "→現場で終了" : "片道（帰投しない）：" + depNm + "→現場→搬送先で終了")
       : h.empty ? "モード A：現場直行（" + depNm + "→現場）" : "モード B：3地点周回（" + depNm + "→現場→搬送先→" + retNm + "）";
     document.querySelectorAll('.wp-group[data-sec="2"],.wp-group[data-sec="3"]').forEach((g) => {
-      const off = !!h.empty || (oneWay && g.dataset.sec === "3");
+      const s3 = g.dataset.sec === "3", off = (oneWay && s3) || (!!h.empty && !s3);
       g.classList.toggle("disabled", off);
-      g.title = h.empty ? "搬送先を入力すると使えます" : off ? "帰投しない（片道）ので使いません" : "";
+      g.title = !off ? "" : (oneWay && s3) ? "帰投しない（片道）ので使いません" : "搬送先を入力すると使えます";
     });
   }
   { const rb = document.querySelector('input[name="retMode"][value="base"]'); if (rb) rb.checked = true; }   // 開くたびに「拠点に戻る」（ブラウザのフォーム復元で片道が残らないように）
@@ -913,7 +913,8 @@
 
     // 経由地
     const wps = {};
-    for (let sec = 1; sec <= (hosp ? (oneWay ? 2 : 3) : 1); sec++) {
+    const secList = hosp ? (oneWay ? [1, 2] : [1, 2, 3]) : (oneWay ? [1] : [1, 3]);   // 搬送先なしでも帰投（区間③）の経由地を使う（12/2）
+    for (const sec of secList) {
       const r = readWps(sec);
       if (r.error) { toast(r.error, true); r.input.focus(); runSeq++; return; }
       wps[sec] = r.list;
@@ -925,6 +926,9 @@
     if (hosp) {
       legs.push({ no: 2, cls: "l2", title: "区間② 搬送", from: site, to: hosp, wps: wps[2] });
       if (!oneWay) legs.push({ no: 3, cls: "l3", title: "区間③ 帰投", from: hosp, to: ret, wps: wps[3] });
+    } else if (!oneWay) {
+      // 現場直行モードの帰投（救助現場 → 帰投先。12/2：ルート図・区間・ナビゲーションログにも表示）。離着陸は着陸のみ
+      legs.push({ no: 3, cls: "l3", tk: "siteRet", title: "区間③ 帰投", from: site, to: ret, wps: wps[3] });
     }
     legs.forEach((l) => {
       l.pts = [l.from].concat(l.wps || [], [l.to]);
@@ -1029,7 +1033,7 @@
     wrap.innerHTML = "";
     st.legs.forEach((l) => {
       const mag = (l.brg - CFG.magneticVariation + 360) % 360;
-      const tl = tol(l.cls), cru = l.nm / CFG.cruiseSpeedKt * 60, adj = legAdj[l.cls] || 0;
+      const tl = tol(l.tk || l.cls), cru = l.nm / CFG.cruiseSpeedKt * 60, adj = legAdj[l.cls] || 0;
       const pl = PW.legs.find((x) => x.cls === l.cls), w = pl && pl.wind;
       const ete0 = Math.max(0, Math.ceil(cru + tl.min - 1e-9) + adj), ete = w ? pl.min : ete0;
       const div = document.createElement("div");
@@ -1187,11 +1191,11 @@
   function planTimes(st, noWind) {
     const spd = CFG.cruiseSpeedKt, endu = fuelEndu(), rsv = fuelRsv();
     const legs = st.legs.map((l) => {
-      const t = tol(l.cls), cru = l.nm / spd * 60, adj = legAdj[l.cls] || 0;
+      const t = tol(l.tk || l.cls), cru = l.nm / spd * 60, adj = legAdj[l.cls] || 0;
       return { cls: l.cls, title: l.title.replace(/^区間[①②③]\s*/, ""), from: l.from.name, to: l.to.name, cru, tol: t, adj,
         base: Math.max(0, Math.ceil(cru + t.min - 1e-9) + adj) };
     });
-    if (!st.hosp && !st.oneWay) {
+    if (!st.hosp && !st.oneWay && !st.legs.some((l) => l.cls === "l3")) {   // 旧形式の予備
       const t = tol("siteRet"), cru = distKm(st.site, st.ret) / KM_PER_NM / spd * 60;
       legs.push({ cls: "l3", title: "帰投", direct: true, from: "救助現場", to: st.ret.name, cru, tol: t, adj: 0,
         base: Math.ceil(cru + t.min - 1e-9) });
@@ -1367,7 +1371,7 @@
     if (d === 0) legAdj[k] = 0;
     else {
       const l = state.legs.find((x) => x.cls === k);
-      const base = l ? Math.ceil(l.nm / CFG.cruiseSpeedKt * 60 + tol(k).min - 1e-9) : 0;
+      const base = l ? Math.ceil(l.nm / CFG.cruiseSpeedKt * 60 + tol(l.tk || k).min - 1e-9) : 0;
       legAdj[k] = Math.max(-base, Math.min(60, (legAdj[k] || 0) + d));    // 0分未満にはしない
     }
     renderTimes(state);
@@ -1382,14 +1386,32 @@
   });
 
   // ナビゲーションログ表
-  function renderNavlog() {
+  // ナビゲーションログ：通常は区間ごと（経由地なし）、「詳しく」で経由地を含む全レグ（12/2）
+  let navlogOpen = false;
+  function renderNavlog(full) {
     const st = state, spd = CFG.cruiseSpeedKt, wl = st.wl;
+    const hasWp = st.legs.some((l) => l.segs.length > 1), open = full || navlogOpen || !hasWp;
+    const btn = $("navlogMore"), ttl = $("navlogTtl");
+    if (btn) { btn.classList.toggle("hidden", !hasWp); btn.textContent = navlogOpen ? "閉じる ▴" : "詳しく ▾"; }
+    if (ttl) ttl.textContent = !hasWp ? "ナビゲーションログ" : open ? "ナビゲーションログ（経由地を含む全レグ）" : "ナビゲーションログ（区間ごと。経由地は「詳しく」）";
     let cumNm = 0, cumMin = 0, n = 0;
     let h = '<tr><th>No</th><th class="l">区間</th><th class="l">FROM</th><th class="l">TO</th><th>真方位</th><th>磁方位</th>' +
       "<th>予報風</th><th>対地速度</th><th>機首方位 磁</th>" +
       "<th>距離 NM</th><th>累計 NM</th><th class=\"sub\">距離 km</th><th>所要 分</th><th>累計 分</th><th>TO 標高 ft</th></tr>";   // 通過空域の列は削除（12/1）
     st.legs.forEach((l) => {
-      l.segs.forEach((g, i) => {
+      if (!open && l.segs.length > 1) {   // 区間ごとの1行（経由地を含めた合計）
+        n++;
+        let nm = 0, min = 0;
+        l.segs.forEach((g, i) => { const ws = wl && wl.legs[l.cls] ? wl.legs[l.cls].segs[i] : null; nm += g.nm; min += ws ? ws.min : g.nm / spd * 60; });
+        cumNm += nm; cumMin += min;
+        const e = elevOf(l.to);
+        h += '<tr class="sec ' + l.cls + '"><td>' + n + '</td><td class="l">' + esc(l.title) + "</td>" +
+          '<td class="l">' + esc(l.from.name) + '</td><td class="l">' + esc(l.to.name) + "</td>" +
+          '<td colspan="5" class="muted">経由地 ' + (l.segs.length - 1) + "か所（方位・風は「詳しく」）</td>" +
+          '<td class="nm">' + fmtNum(nm, 1) + '</td><td class="nm">' + fmtNum(cumNm, 1) + '</td><td class="sub">' + fmtNum(nm * KM_PER_NM, 1) + "</td>" +
+          "<td>" + min.toFixed(1) + "</td><td>" + cumMin.toFixed(1) + "</td>" +
+          '<td class="nm">' + (e && e.ok ? fmtNum(e.m * FT_PER_M, 0) + ' <span class="sub">(' + fmtNum(e.m, 0) + " m)</span>" : "―") + "</td></tr>";
+      } else l.segs.forEach((g, i) => {
         n++;
         const ws = wl && wl.legs[l.cls] ? wl.legs[l.cls].segs[i] : null;
         const min = ws ? ws.min : g.nm / spd * 60;
@@ -1404,7 +1426,7 @@
           "<td>" + min.toFixed(1) + "</td><td>" + cumMin.toFixed(1) + "</td>" +
           '<td class="nm">' + ((elevOf(g.to) && elevOf(g.to).ok) ? fmtNum(elevOf(g.to).m * FT_PER_M, 0) + ' <span class="sub">(' + fmtNum(elevOf(g.to).m, 0) + " m)</span>" : "―") + "</td></tr>";
       });
-      const tl = tol(l.cls);
+      const tl = tol(l.tk || l.cls);
       if (tl.min) {
         cumMin += tl.min;
         const where = (tl.to ? esc(l.from.name) + "で離陸" + tl.to + "分" : "") + (tl.to && tl.ld ? "　" : "") + (tl.ld ? esc(l.to.name) + "で着陸" + tl.ld + "分" : "");
@@ -1422,6 +1444,11 @@
       '</td><td></td><td class="sub">' + fmtNum(cumNm * KM_PER_NM, 1) + "</td><td></td><td>" + cumMin.toFixed(1) + "</td><td></td></tr>";
     $("navlog").innerHTML = h;
   }
+
+  if ($("navlogMore")) $("navlogMore").addEventListener("click", () => { navlogOpen = !navlogOpen; if (state) renderNavlog(); });
+  // 印刷するときは経由地を含む全レグを出す
+  window.addEventListener("beforeprint", () => { if (state) renderNavlog(true); });
+  window.addEventListener("afterprint", () => { if (state) renderNavlog(); });
 
   function asCellHtml(g) {
     const st = state;
@@ -2594,7 +2621,8 @@
         return c.lat !== undefined ? { lat: c.lat, lon: c.lon, name: r.querySelector(".wp-name").value.trim() } : null;
       }).filter(Boolean);
     });
-    if (!hosp) { rte.secs[2] = []; rte.secs[3] = []; }
+    if (!hosp) rte.secs[2] = [];
+    if (rte.oneWay) rte.secs[3] = [];
     rte.reg = regAll();
     rte.hist = [];
     rteInit();
@@ -2610,6 +2638,7 @@
   function rteLegs() {
     const n = rte.nodes, L = [{ sec: 1, a: n.dep, b: n.site }];
     if (n.hosp) { L.push({ sec: 2, a: n.site, b: n.hosp }); if (!rte.oneWay) L.push({ sec: 3, a: n.hosp, b: n.ret }); }
+    else if (!rte.oneWay) L.push({ sec: 3, a: n.site, b: n.ret });   // 現場直行モードの帰投（12/2：経由地を置ける）
     return L.map((l) => Object.assign(l, { pts: [l.a].concat(rte.secs[l.sec], [l.b]) }));
   }
   function rteAllPts() { const n = rte.nodes; return [n.dep, n.site, n.ret].concat(n.hosp ? [n.hosp] : [], rte.secs[1], rte.secs[2], rte.oneWay ? [] : rte.secs[3]); }
@@ -2759,7 +2788,7 @@
     });
     // 現場直行モードの帰投（編集対象外・参考の点線）
     const n = rte.nodes;
-    if (!n.hosp && !rte.oneWay) { const a = P(n.site), b = P(n.ret);
+    if (false) { const a = P(n.site), b = P(n.ret);
       g += '<line x1="' + a.x + '" y1="' + a.y + '" x2="' + b.x + '" y2="' + b.y + '" stroke="#32d4ff" stroke-width="2" stroke-dasharray="6 6" opacity=".6"/>'; }
     // 経路の線（太い黒縁＋区間色）
     rteLegs().forEach((l) => {
@@ -3488,7 +3517,7 @@
         '<div class="th-btns">' + btns + "</div>" +
         (th.log.length ? '<details class="th-log"><summary>記録（' + th.log.length + "件）</summary>" + th.log.map((t) => "<div>" + esc(t) + "</div>").join("") + "</details>" : "") +
         '<div class="muted">' + upd + "（10分ごとに更新。最大10分ほど遅れます）　" +
-        '<a href="https://www.jma.go.jp/bosai/nowc/#zoom:10/lat:' + th.site.lat.toFixed(4) + "/lon:" + th.site.lon.toFixed(4) + '/colordepth:normal/elements:thns" target="_blank" rel="noopener">気象庁の雷活動度を開く</a>　' +
+        '<button type="button" class="btn mini" data-tha="jma" title="別のウィンドウで開きます（閉じてもブリーフィングは閉じません）">🗗 気象庁の雷活動度を開く（別ウィンドウ）</button>　' +
         "判断の補助です。最終判断は気象情報・目視で行ってください</div></div></div>";
     } else if (th.ended) h += '<div class="th-btns th-btns-s"><button type="button" class="btn th-b" data-tha="resume">▶ 監視を再開</button></div>';
     box.className = "th-band card " + cls;
@@ -3514,6 +3543,11 @@
     else if (b.dataset.tha === "end") thEnd();
     else if (b.dataset.tha === "resume") thResume();
     else if (b.dataset.tha === "more") { th.open = !th.open; thRender(); }
+    else if (b.dataset.tha === "jma") {   // 別のブラウザのウィンドウで開く（タブだと × でブリーフィングごと閉じるおそれがあるため）
+      const u = "https://www.jma.go.jp/bosai/nowc/#zoom:10/lat:" + th.site.lat.toFixed(4) + "/lon:" + th.site.lon.toFixed(4) + "/colordepth:normal/elements:thns";
+      const w = window.open(u, "hbJmaThunder", "popup=yes,width=1200,height=860,left=60,top=40,resizable=yes,scrollbars=yes");
+      if (!w) toast("別ウィンドウを開けません（ポップアップが止められています）", true); else try { w.focus(); } catch (e) { /* 無視 */ }
+    }
   });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && th.site) thTick(false); });
 
@@ -4249,9 +4283,9 @@
     const wx = (lon, z) => (lon + 180) / 360 * TILE * Math.pow(2, z);
     const wy = (lat, z) => { const s = Math.sin(rad(lat)); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * TILE * Math.pow(2, z); };
     const V = { z: 10, cx: 0, cy: 0, ft: D.ft, k: D.k, m: 0 };
-    // 時間スライダー（12/2）：開いた時刻（5分単位に切り下げ）から3時間後まで5分刻み。1時間ごとの予報の間は風の東西・南北成分を時間で按分
+    // 時間スライダー（12/2）：開いた時刻（5分単位に切り下げ）から3時間後まで15分刻み（12/2変更）。1時間ごとの予報の間は風の東西・南北成分を時間で按分
     const T = D.times || [], T0 = Math.floor(Date.now() / 300000) * 300;
-    const MMAX = T.length ? Math.max(0, Math.min(180, Math.floor((T[T.length - 1] - T0) / 300) * 5)) : 0;
+    const MMAX = T.length ? Math.max(0, Math.min(180, Math.floor((T[T.length - 1] - T0) / 900) * 15)) : 0;
     const p2 = (n) => (n < 10 ? "0" : "") + n;
     const tLbl = (m) => { const d = new Date((T0 + m * 60) * 1000); return (d.getMonth() + 1) + "/" + d.getDate() + " " + p2(d.getHours()) + ":" + p2(d.getMinutes()); };
     const mLbl = (m) => (m === 0 ? "（今）" : "（今から＋" + Math.floor(m / 60) + ":" + p2(m % 60) + "）");
@@ -4356,11 +4390,11 @@
     $("dn").addEventListener("click", () => setFt(V.ft - 100));
     $("up").addEventListener("click", () => setFt(V.ft + 100));
     document.querySelectorAll("[data-ft]").forEach((b) => b.addEventListener("click", () => setFt(b.dataset.ft)));
-    const setM = (m) => { V.m = Math.max(0, Math.min(MMAX, Math.round((+m || 0) / 5) * 5)); render(); };
+    const setM = (m) => { V.m = Math.max(0, Math.min(MMAX, Math.round((+m || 0) / 15) * 15)); render(); };
     $("tR").max = MMAX;
     $("tR").addEventListener("input", (e) => setM(e.target.value));
-    $("tPrev").addEventListener("click", () => setM(V.m - 5));
-    $("tNext").addEventListener("click", () => setM(V.m + 5));
+    $("tPrev").addEventListener("click", () => setM(V.m - 15));   // スライダー・◀▶ とも15分ずつ
+    $("tNext").addEventListener("click", () => setM(V.m + 15));
     $("tNow").addEventListener("click", () => setM(0));
     const zoom = (d, x, y) => {
       const box = $("map"), W = box.clientWidth, H = box.clientHeight, nz = Math.max(6, Math.min(15, V.z + d));
@@ -4408,8 +4442,8 @@
       '<div class="alt"><b>高度</b><button id="dn" title="100ft 下げる">▼</button><input type="range" id="ftR" min="500" max="10000" step="100">' +
       '<button id="up" title="100ft 上げる">▲</button><input type="number" id="ftV" min="500" max="10000" step="100"><b>ft</b></div>' +
       '<span class="pre">' + [1000, 1500, 2000, 2500, 3000, 5000, 7000, 10000].map((v) => '<button data-ft="' + v + '">' + v.toLocaleString() + "</button>").join("") + "</span>" +
-      '<div class="tm"><b>時刻</b><button id="tNow" title="今に戻す">今</button><button id="tPrev" title="5分前">◀</button>' +
-      '<input type="range" id="tR" min="0" max="180" step="5" value="0"><button id="tNext" title="5分後">▶</button>' +
+      '<div class="tm"><b>時刻</b><button id="tNow" title="今に戻す">今</button><button id="tPrev" title="15分前">◀</button>' +
+      '<input type="range" id="tR" min="0" max="180" step="15" value="0"><button id="tNext" title="15分後">▶</button>' +
       '<span id="tV" class="tv"></span><span id="tO" class="to"></span></div>' +
       '<span class="lg"><span><i style="background:#b9f6ca"></i>10kt未満</span><span><i style="background:#34c759"></i>〜' + D.org + 'kt</span><span><i style="background:#ff9f0a"></i>' + D.org + 'kt〜</span>' +
       '<span><i style="background:#ff3b30"></i>' + D.red + "kt〜</span><span>× 地形より低い</span></span></header>" +
