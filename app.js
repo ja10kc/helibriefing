@@ -859,8 +859,9 @@
     if (e.key === "Enter" && (e.target.tagName === "INPUT" || e.target === document.body)) { e.preventDefault(); run(); }
   });
   $("runBtn").addEventListener("click", run);
-  $("kmlBtn").addEventListener("click", () => state && downloadKml(false));
-  $("kmlSimpleBtn").addEventListener("click", () => state && downloadKml(true));
+  $("kmlBtn").addEventListener("click", () => state && downloadKml(false, "site"));
+  $("kmlHospBtn").addEventListener("click", () => state && downloadKml(false, "hosp"));
+  $("kmlSimpleBtn").addEventListener("click", () => state && downloadKml(true, "site"));
   $("printBtn").addEventListener("click", () => window.print());
   const kmlHelpOpen = () => { blurAll(); $("kmlHelp").classList.remove("hidden"); };
   const kmlHelpClose = () => $("kmlHelp").classList.add("hidden");
@@ -1034,6 +1035,7 @@
   function render() {
     const st = state;
     $("results").classList.remove("hidden");
+    $("kmlHospBtn").classList.toggle("hidden", !state.hosp);   // 搬送先がなければ「搬送先を確認」は出さない
     staleMark();
     const owb = $("oneWayBanner");
     if (owb) {
@@ -1874,19 +1876,21 @@
   /* ------------------------------------------------------------------
    *  KML 生成（Google Earth Pro）
    * ------------------------------------------------------------------ */
-  async function downloadKml(simple) {
+  // focus："site"＝現場を確認（開くと救助現場へ）、"hosp"＝搬送先を確認（開くと搬送先へ）。12/2
+  async function downloadKml(simple, focus) {
     if (!state) return;
+    focus = focus === "hosp" && state.hosp ? "hosp" : "site";
     if (!simple && state.asState === "loading" && state.asPromise) {
       toast("空域データを取得中です…");
       await state.asPromise;
     }
-    const kml = buildKml(state, !!simple);
+    const kml = buildKml(state, !!simple, focus);
     const d = state.time;
     const ts = d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + "_" + pad2(d.getHours()) + pad2(d.getMinutes());
     const blob = new Blob([kml], { type: "application/vnd.google-earth.kml+xml" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "briefing_" + ts + (state.hosp ? "_3pt" : "_direct") + (simple ? "_simple" : "") + ".kml";
+    a.download = "briefing_" + ts + (focus === "hosp" ? "_hosp" : "_site") + (simple ? "_simple" : "") + ".kml";
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     if (IS_TOUCH) toast("KMLを保存しました（「ファイル」アプリに保存されます）");
@@ -1900,7 +1904,7 @@
    *  - 要素の並びは KML 2.2 スキーマ順に統一
    *  - 3D直線（垂れ幕付き）は初期状態「非表示」。必要時に場所パネルでチェック
    *  simple=true：地点＋地表ルートのみの簡易版 */
-  function buildKml(st, simple) {
+  function buildKml(st, simple, focus) {
     const AGL = CFG.routeAGL_m;
     const elevM = (e) => (e && e.ok ? e.m : 0);
     const pts = [
@@ -1923,10 +1927,13 @@
 
     let k = '<?xml version="1.0" encoding="UTF-8"?>\n' +
       '<kml xmlns="http://www.opengis.net/kml/2.2">\n<Document>\n' +
-      "<name>" + x("山岳救助ブリーフィング " + tsText(st.time) + (st.hosp ? " 3地点周回" : " 現場直行") + (simple ? " 簡易版" : "")) + "</name>\n" +
+      "<name>" + x("山岳救助ブリーフィング " + tsText(st.time) + (focus === "hosp" ? " 搬送先確認" : focus === "site" ? " 現場確認" : st.hosp ? " 3地点周回" : " 現場直行") + (simple ? " 簡易版" : "")) + "</name>\n" +
       "<open>1</open>\n" +
       "<description><![CDATA[" + kmlSafe(summaryHtml(st)) + "]]></description>\n" +
-      lookAt(center, range, 0, 35, 0) +
+      // 開いたときの視点：現場確認＝救助現場、搬送先確認＝搬送先を斜め上から（12/2）。それ以外（共有ファイル）は全体俯瞰
+      (focus === "hosp" && st.hosp ? lookAt(st.hosp, CFG.kmlHospRangeM || 800, 0, 45, 0)
+        : focus === "site" ? lookAt(st.site, CFG.kmlSiteRangeM || 1500, 0, 45, 0)
+        : lookAt(center, range, 0, 35, 0)) +
       pinStyle("sBase", "ff58d130", 1.3) +
       pinStyle("sSite", "ff303bff", 1.5) +
       pinStyle("sHosp", "ff0ad6ff", 1.3) +
