@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="icon" href="icon.png">
 <title>山岳救助 出動前ブリーフィング</title>
-<link rel="stylesheet" href="style.css?v=ecfc1a7c">
+<link rel="stylesheet" href="style.css?v=19035661">
 </head>
 <body>
 <!-- 読み込み失敗時の案内：style.css が読めれば非表示。app.js が動かないときも表示 -->
@@ -44,6 +44,7 @@
 <main>
   <!-- ================= 入力 ================= -->
   <section class="panel input-panel" id="inputPanel">
+    <div class="case-del-row"><button type="button" class="btn case-del" id="caseDelTop" data-casedel title="救助現場・搬送先・経由地・出発地・帰投先と結果を消して、次の事案を入力する（2回押し）">↺ 事案削除（前の事案を消して次の事案へ）</button></div>
     <div class="field sec-box sec-site">
       <label for="siteInput"><span class="badge red">必須</span> ① 救助現場の座標</label>
       <div class="row">
@@ -57,6 +58,7 @@
         <input id="siteInput" type="text" autocomplete="off" spellcheck="false"
                placeholder="例）33.583333, 130.916667　／　33°35'00&quot;N 130°55'00&quot;E　／　33-35-00, 130-55-00">
         <button type="button" class="btn map-pick" id="sitePick" title="地図をクリックして救助現場を指定">🗺 地図で指定</button>
+        <button type="button" class="btn ghost" id="siteClear" title="救助現場をクリア">✕ クリア</button>
       </div>
       <div class="dest-name" id="siteName"></div>
       <div class="parse-hint" id="siteHint"></div>
@@ -142,6 +144,7 @@
   <!-- ================= 結果 ================= -->
   <div class="th-alert hidden" id="thAlert" role="alert"></div>
   <section id="results" class="hidden">
+    <div class="stale-in" id="staleIn"><span>⚠ 入力が変わりました。下の結果は<b>前の入力</b>のままです。</span><button type="button" class="btn primary" data-stalerun>▶ 実行</button></div>
     <div class="oneway-banner hidden" id="oneWayBanner"></div>
 
     <div class="toolbar">
@@ -156,7 +159,7 @@
       <button type="button" class="btn ghost pc-only" id="mailToBtn" title="共有メールの配信先（隊員のメールアドレス）を追加・削除・編集">✉ 配信先</button>
       <button type="button" class="btn share pc-only" id="shareBtn" title="タイムライン・合計距離・救助活動時間・引継ぎ時間・ルート図を共有用ファイルにして、隊員へのメールを作成">📧 隊員へ共有</button>
       <button type="button" class="btn ghost" id="printBtn">🖨 印刷</button>
-      <button type="button" class="btn ghost" id="resetBtn">↺ 新規入力</button>
+      <button type="button" class="btn ghost case-del" id="resetBtn" data-casedel title="救助現場・搬送先・経由地・出発地・帰投先と結果を消して、次の事案を入力する（2回押し）">↺ 事案削除</button>
     </div>
 
     <!-- 救助現場 -->
@@ -587,9 +590,9 @@
 
 <script src="config.js?v=8797def2" charset="UTF-8"></script>
 <script src="userdata.js" charset="UTF-8" onerror="void 0"></script>
-<script src="share-css.js?v=d7485a36" charset="UTF-8"></script>
+<script src="share-css.js?v=5763ee69" charset="UTF-8"></script>
 <script src="hbcloud.js?v=e6749095" charset="UTF-8"></script>
-<script src="app.js?v=5681aa66" charset="UTF-8"></script>
+<script src="app.js?v=66e1dc0e" charset="UTF-8"></script>
 <script>if (!window.__briefing) { var lw = document.getElementById("loadWarn"); if (lw) lw.style.setProperty("display", "block", "important"); }</script>
 </body>
 </html>

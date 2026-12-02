@@ -690,6 +690,12 @@
     if (siteMeta && $("siteInput").value.trim() !== siteMeta.coordText) { siteMeta = null; $("siteSearch").value = ""; }
     updateHints();
   });
+  // 救助現場のクリア（12/2。搬送先の「✕ クリア」と同じ）
+  $("siteClear").addEventListener("click", () => {
+    siteMeta = null; $("siteInput").value = ""; $("siteSearch").value = "";
+    $("siteResults").classList.add("hidden");
+    updateHints(); focusPC($("siteSearch"));
+  });
 
   // 搬送先の名称検索
   const destSearchUI = makePlaceSearch({
@@ -862,15 +868,71 @@
   $("kmlHelpClose").addEventListener("click", kmlHelpClose);
   $("kmlHelp").addEventListener("click", (e) => { if (e.target.id === "kmlHelp") kmlHelpClose(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") kmlHelpClose(); });
-  $("resetBtn").addEventListener("click", () => {
+  /* 事案削除（12/2：旧「新規入力」。入力画面の上と結果のツールバーの2か所。誤操作防止で2回押し）
+   *  救助現場・搬送先・経由地・出発地・帰投先・結果を消し、雷の監視も止める。救助現場の「✕ クリア」は入力欄だけ（第2報で現場が変わるため） */
+  let caseDelArm = null;
+  document.querySelectorAll("[data-casedel]").forEach((b) => b.addEventListener("click", () => {
+    if (caseDelArm !== b) {
+      clearTimeout(caseDelArm && caseDelArm._t);
+      document.querySelectorAll("[data-casedel]").forEach((x) => { x.classList.remove("arm"); if (x._lbl) x.textContent = x._lbl; });
+      caseDelArm = b; b._lbl = b._lbl || b.textContent; b.classList.add("arm"); b.textContent = "もう一度押すと事案を削除";
+      b._t = setTimeout(() => { b.classList.remove("arm"); b.textContent = b._lbl; caseDelArm = null; }, 4000);
+      return;
+    }
+    clearTimeout(b._t); b.classList.remove("arm"); b.textContent = b._lbl; caseDelArm = null;
+    caseDelete();
+  }));
+  function caseDelete() {
     $("results").classList.add("hidden");
+    thStop();
+    staleSig = null; staleCheck();
     $("siteInput").value = ""; $("siteSearch").value = ""; siteMeta = null; clearDest();
     $("depSelect").value = "base"; $("depInput").value = ""; $("depName").value = "";
     { const rb = document.querySelector('input[name="retMode"][value="base"]'); if (rb) rb.checked = true; }   // 帰投しない（片道）は毎回もとに戻す
     updateDep();
     for (let i = 1; i <= 3; i++) $("wpList" + i).innerHTML = "";
-    updateHints(); window.scrollTo(0, 0); focusPC($("siteInput"));
-  });
+    updateHints(); window.scrollTo(0, 0); focusPC($("siteSearch"));
+    toast("事案を削除しました。次の事案を入力してください");
+  }
+
+  /* 入力が変わったら結果を「前の入力」と表示（12/2 案A）
+   *  実行した時の入力（救助現場・搬送先・出発地・帰投先・経由地）を覚え、違っていれば結果を暗くし、上に黄色の帯と「▶ 実行」。元に戻せば消える
+   *  燃料・巡航高度・タイムラインの調整は結果に直接反映されるので対象外 */
+  let staleSig = null;
+  function inSig() {
+    const v = (id) => ($(id) ? $(id).value.trim() : "");
+    const rm = document.querySelector('input[name="retMode"]:checked');
+    const wp = [1, 2, 3].map((i) => [...$("wpList" + i).querySelectorAll("input, select")].map((x) => (x.type === "checkbox" ? x.checked : x.value.trim())).join("|"));
+    return JSON.stringify([v("siteInput"), v("hospInput"), v("depSelect"), v("depInput"), v("depName"), rm ? rm.value : "", wp]);
+  }
+  function staleMark() { staleSig = inSig(); staleCheck(); }
+  function staleCheck() {
+    const on = !!staleSig && !$("results").classList.contains("hidden") && inSig() !== staleSig;
+    $("results").classList.toggle("stale", on);
+    let bar = $("staleBar");
+    if (on && !bar) {
+      bar = document.createElement("div"); bar.id = "staleBar"; bar.className = "stale-bar";
+      bar.innerHTML = '<span>⚠ 入力が変わりました。表示中の結果は<b>前の入力</b>です。</span><button type="button" class="btn primary" data-stalerun>▶ 実行</button>';
+      document.body.appendChild(bar);
+    }
+    if (bar) bar.classList.toggle("hidden", !on);
+    topLayout();
+  }
+  document.addEventListener("click", (e) => { if (e.target.closest && e.target.closest("[data-stalerun]")) { $("runBtn").click(); } });
+  $("inputPanel").addEventListener("input", staleCheck);
+  $("inputPanel").addEventListener("change", staleCheck);
+  setInterval(staleCheck, 700);   // 地図での指定・検索の候補選択など、入力欄を直接書き換える操作も拾う
+  // 画面上部の帯（雷の警報・前の入力）の分だけ画面を下げる
+  function topLayout() {
+    requestAnimationFrame(() => {
+      const a = $("thAlert"), sb = $("staleBar");
+      const ah = a && !a.classList.contains("hidden") ? a.offsetHeight : 0;
+      if (sb) sb.style.top = ah + "px";
+      const sh = sb && !sb.classList.contains("hidden") ? sb.offsetHeight : 0;
+      document.body.style.paddingTop = ah + sh ? ah + sh + "px" : "";
+      document.documentElement.style.setProperty("--thTop", ah + sh + "px");
+    });
+  }
   document.querySelectorAll("[data-copy]").forEach((b) =>
     b.addEventListener("click", () => copyText($(b.dataset.copy).textContent)));
 
@@ -972,6 +1034,7 @@
   function render() {
     const st = state;
     $("results").classList.remove("hidden");
+    staleMark();
     const owb = $("oneWayBanner");
     if (owb) {
       owb.classList.toggle("hidden", !st.oneWay);
@@ -3457,6 +3520,12 @@
     th.timer = setInterval(() => thTick(false), TH_POLL_MS);
     thRender(); thTick(true);
   }
+  function thStop() {   // 事案削除：監視をやめ表示を消す
+    if (th.test) thTestStop("quiet");
+    clearInterval(th.timer); thBeepOff();
+    th.site = null; th.res = null; th.ended = 0; th.muted = null; th.alerting = false; th.log = [];
+    thRender();
+  }
   function thMute() {
     const R = th.res; if (!R || R.st !== "alert") return;
     thTestPoke();
@@ -3594,7 +3663,7 @@
   function thRender() {
     const pre = !!(th.test && th.site && th.site.pre), box = pre ? $("thTestBand") : $("thBand"), top = $("thAlert"); if (!box) return;
     if (pre && $("thBand")) { $("thBand").innerHTML = ""; $("thBand").className = "th-band hidden"; }
-    if (!th.site) { box.innerHTML = ""; box.className = "th-band hidden"; if (top) top.classList.add("hidden"); thTitle(false); return; }
+    if (!th.site) { box.innerHTML = ""; box.className = "th-band hidden"; if (top) top.classList.add("hidden"); thTitle(false); topLayout(); return; }
     const TT = th.test ? "🧪【テスト】" : "";
     const R = th.res, r = thSet.r;
     const seg = '<span class="th-seg">' + [10, 15, 20].map((v) => '<button type="button" data-thr="' + v + '"' + (v === r ? ' class="on"' : "") + ">" + v + "km</button>").join("") + "</span>";
@@ -3651,7 +3720,7 @@
       let edge = $("thEdge");
       if (!edge) { edge = document.createElement("div"); edge.id = "thEdge"; edge.className = "th-edge"; document.body.appendChild(edge); }
       edge.classList.toggle("on", show && !th.muted);
-      requestAnimationFrame(() => { document.body.style.paddingTop = show ? top.offsetHeight + "px" : ""; document.documentElement.style.setProperty("--thTop", show ? top.offsetHeight + "px" : "0px"); });   // 上の帯の分だけ画面を下げる
+      topLayout();   // 上の帯の分だけ画面を下げる
       top.classList.toggle("test", !!th.test);
       if (show) top.innerHTML = "<b>" + TT + "⚡ 雷：" + (pre ? "拠点" : "救助現場") + "の" + where(R.top) + "（活動度" + R.top.lv + " " + TH_LV[R.top.lv] + "）</b>" +
         (th.muted ? '<span class="th-muted">🔕 音を止めています</span>' : '<button type="button" class="btn th-b" data-tha="mute">🔕 音を止める</button>') +
