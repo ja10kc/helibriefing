@@ -1090,10 +1090,6 @@
 
     drawSchematic();
 
-    // Google Earth Web
-    const e = st.elev.site && st.elev.site.ok ? st.elev.site.m : 0;
-    $("geWebBtn").href = "https://earth.google.com/web/@" + st.site.lat.toFixed(6) + "," + st.site.lon.toFixed(6) + "," +
-      Math.round(e) + "a,3500d,35y,0h,60t,0r";
 
     $("footNote").innerHTML =
       "作成 " + st.time.toLocaleString("ja-JP") + "　｜　距離・方位は大圏（球面）計算による直線値、方位は出発点での初期真方位。" +
