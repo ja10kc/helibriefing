@@ -1895,9 +1895,23 @@
    *  KML 生成（Google Earth Pro）
    * ------------------------------------------------------------------ */
   // focus："site"＝現場を確認（開くと救助現場へ）、"hosp"＝搬送先を確認（開くと搬送先へ）。12/2
+  /* iPad（12/3）：「現場を確認」「搬送先を確認」は、座標を検索した状態の Google Earth を開く（ファイルを渡さない）
+   *  /web/search/緯度,経度/ で地点にピンが立ち、@以下で視点（標高 a・距離 d・角度 t）を指定 */
+  function geSearchUrl(p, elevM, rangeM) {
+    const ll = p.lat.toFixed(6) + "," + p.lon.toFixed(6);
+    return "https://earth.google.com/web/search/" + ll + "/@" + ll + "," + Math.round(elevM || 0) + "a," + Math.round(rangeM) + "d,35y,0h,45t,0r";
+  }
+  function openGeIpad(focus) {
+    const st = state; if (!st) return;
+    const h = focus === "hosp" && st.hosp;
+    const p = h ? st.hosp : st.site, e = h ? st.elev.hosp : st.elev.site;
+    const u = geSearchUrl(p, e && e.ok ? e.m : 0, h ? CFG.kmlHospRangeM || 800 : CFG.kmlSiteRangeM || 1500);
+    if (!window.open(u, "_blank")) location.assign(u);
+  }
   async function downloadKml(simple, focus) {
     if (!state) return;
     focus = focus === "hosp" && state.hosp ? "hosp" : "site";
+    if (ovUse() && !simple) { openGeIpad(focus); return; }
     if (!simple && state.asState === "loading" && state.asPromise) {
       toast("空域データを取得中です…");
       await state.asPromise;
