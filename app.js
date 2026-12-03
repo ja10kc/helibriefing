@@ -883,7 +883,25 @@
     clearTimeout(b._t); b.classList.remove("arm"); b.textContent = b._lbl; caseDelArm = null;
     caseDelete();
   }));
+  /* iPad：表示中の事案を覚えておき、Safari がページを読み込み直したとき（他のアプリから戻ったときなど）に復元する（12/3）
+   *  3時間以内・入力が空のときだけ。事案削除で消す */
+  const CASE_KEY = "heliBriefing.case.v1", CASE_TTL = 3 * 3600 * 1000;
+  function caseSave() {
+    if (!ovUse() || !state) return;
+    try { localStorage.setItem(CASE_KEY, JSON.stringify({ at: Date.now(), o: buildBriefPayload(state).obj })); } catch (e) { /* 保存不可 */ }
+  }
+  function caseRestore() {
+    if (!ovUse() || $("siteInput").value.trim()) return;
+    let c = null; try { c = JSON.parse(localStorage.getItem(CASE_KEY) || "null"); } catch (e) { c = null; }
+    if (!c || !c.o || !c.o.s || Date.now() - c.at > CASE_TTL) return;
+    try {
+      importBrief(c.o);
+      const d = new Date(c.at);
+      toast("前の画面の事案を復元しました（" + pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + " の入力）。別の事案なら「↺ 事案削除」");
+    } catch (e) { /* 復元できなくても続行 */ }
+  }
   function caseDelete() {
+    try { localStorage.removeItem(CASE_KEY); } catch (e) { /* 無視 */ }
     $("results").classList.add("hidden");
     thStop();
     staleSig = null; staleCheck();
@@ -1036,7 +1054,7 @@
     const st = state;
     $("results").classList.remove("hidden");
     $("kmlHospBtn").classList.toggle("hidden", !state.hosp);   // 搬送先がなければ「搬送先を確認」は出さない
-    staleMark();
+    staleMark(); caseSave();
     const owb = $("oneWayBanner");
     if (owb) {
       owb.classList.toggle("hidden", !st.oneWay);
@@ -1888,13 +1906,48 @@
     const d = state.time;
     const ts = d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + "_" + pad2(d.getHours()) + pad2(d.getMinutes());
     const blob = new Blob([kml], { type: "application/vnd.google-earth.kml+xml" });
+    const fname = "briefing_" + ts + (focus === "hosp" ? "_hosp" : "_site") + (simple ? "_simple" : "") + ".kml";
+    if (ovUse()) { kmlShareIpad(blob, fname, focus === "hosp" ? "搬送先" : "現場"); return; }
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "briefing_" + ts + (focus === "hosp" ? "_hosp" : "_site") + (simple ? "_simple" : "") + ".kml";
+    a.download = fname;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     if (IS_TOUCH) toast("KMLを保存しました（「ファイル」アプリに保存されます）");
     else toast("KMLを保存しました。自動で開かない場合は「❓ 自動で開く設定」を参照");
+  }
+
+  /* iPad：KML を「共有」で Google Earth に渡す（12/3）
+   *  ダウンロードにすると Safari がブリーフィングのページを離れ、戻ると読み込み直しで入力が消えていたため。
+   *  共有シートから「Google Earth」を選ぶ。ブリーフィングのページはそのまま残る。
+   *  （空域の読み込み待ちなどで共有シートが開けなかったときは、案内のボタンをもう一度押してもらう） */
+  async function kmlShareIpad(blob, fname, what) {
+    const file = new File([blob], fname, { type: "application/vnd.google-earth.kml+xml" });
+    const can = !!(navigator.canShare && navigator.share && navigator.canShare({ files: [file] }));
+    const tryShare = async () => {
+      try { await navigator.share({ files: [file], title: fname }); return true; }
+      catch (e) { if (e && e.name === "AbortError") return true; return false; }   // 閉じた＝問題なし
+    };
+    if (can && await tryShare()) return;
+    // 共有シートが開けない：案内を出し、ボタンを押してもらう（ボタンの操作で開ける）
+    let el = $("kmlShareDlg");
+    if (!el) { el = document.createElement("div"); el.id = "kmlShareDlg"; el.className = "kml-share"; document.body.appendChild(el); }
+    el.innerHTML = '<div class="kml-share-in"><b>🌏 Google Earth で' + what + 'を確認</b>' +
+      "<p>" + (can ? "下のボタンを押し、表示された一覧から「Google Earth」を選んでください。" :
+        "この iPad では共有から開けないため、KML を新しいタブで開きます。開いたタブの共有ボタンから「Google Earth」を選び、終わったらそのタブを閉じてください（ブリーフィングのタブはそのまま残ります）。") + "</p>" +
+      '<div class="kml-share-btns"><button type="button" class="btn primary" id="kmlShareGo">' + (can ? "📤 Google Earth で開く（共有）" : "📄 新しいタブで KML を開く") + "</button>" +
+      '<button type="button" class="btn ghost" id="kmlShareNo">閉じる</button></div></div>';
+    el.classList.remove("hidden");
+    const close = () => el.classList.add("hidden");
+    $("kmlShareNo").onclick = close;
+    $("kmlShareGo").onclick = async () => {
+      if (can) { if (await tryShare()) close(); else toast("共有を開けませんでした。もう一度押してください", true); return; }
+      const u = URL.createObjectURL(blob);
+      const w = window.open(u, "_blank");
+      if (!w) toast("新しいタブを開けませんでした", true);
+      setTimeout(() => URL.revokeObjectURL(u), 60000);
+      close();
+    };
   }
 
   /*  KML生成
@@ -5425,7 +5478,7 @@
   /* ------------------------------------------------------------------
    *  アプローチ動画（🎬）：Google Earth Pro の「ツアー」（gx:Tour）入りKML
    *   救助現場の手前 1NM（進入開始高度、救助現場の上 AGL）→ 救助現場上空 200ft まで一定の角度で降下
-   *   進入方向：飛来方向／風上に向かって（現場の地上付近の風）／方位を指定（磁方位）
+   *   進入方向：飛来方向／風上に向かって（現場の地上付近の風）／機首方位を指定（磁方位）。カメラは横風修正した機首方位（12/3）
    *   速度：進入速度（kt）と再生速度（倍速）で再生時間が変わる
    * ------------------------------------------------------------------ */
   const APR_NM = 1, APR_END_FT = 200, APR_KEY = "heliBriefing.approach.v1";
@@ -5451,24 +5504,35 @@
   function aprCourse(st) {
     const mode = (document.querySelector('input[name="aprDir"]:checked') || {}).value || "inbound";
     if (mode === "wind") { const w = aprWindInfo(st); if (w) return { mode, crs: w.dir, label: "風上に向かって" }; }
-    if (mode === "manual") { const m = +$("aprManual").value; if (isFinite(m)) return { mode, crs: toTrue(m % 360), label: "指定方位" }; }
+    if (mode === "manual") { const m = +$("aprManual").value; if (isFinite(m)) return { mode, crs: toTrue(m % 360), label: "機首方位を指定" }; }
     return { mode: "inbound", crs: aprInboundTrue(st), label: "飛来方向" };
   }
   function aprParams(st) {
-    const c = aprCourse(st);
+    let c = aprCourse(st);
     const startFt = Math.max(APR_END_FT, Math.min(3000, +$("aprStartFt").value || 500));
     const kt = Math.max(20, Math.min(140, +$("aprKt").value || 60));
     const play = +$("aprPlay").value || 1;
     const siteM = st.elev.site && st.elev.site.ok ? st.elev.site.m : null;
-    const start = destPoint(st.site, (c.crs + 180) % 360, APR_NM * KM_PER_NM);
-    const sec = APR_NM / kt * 3600;
-    return { c, startFt, kt, play, siteM, start, sec, fpm: (startFt - APR_END_FT) / (sec / 60), deg: Math.atan2((startFt - APR_END_FT) * 0.3048, APR_NM * 1852) * 180 / Math.PI };
+    const sec0 = APR_NM / kt * 3600;
+    // 機首方位（12/3 ユーザー指定）：現場付近の風で横風修正した向き。動画のカメラはこの向き（磁方位で表示）
+    //   方位を指定のときは、入力値を機首方位として、風で流される分を戻して進入針路（地上の航跡）を求める
+    const w = aprWindInfo(st);
+    const wcaOf = (crs) => (w ? Math.asin(Math.max(-0.9, Math.min(0.9, w.kt * Math.sin((w.dir - crs) * Math.PI / 180) / kt))) * 180 / Math.PI : 0);
+    let wca, hdg;
+    if (c.mode === "manual") {
+      hdg = c.crs; let crs = hdg;
+      for (let i = 0; i < 6; i++) crs = (hdg - wcaOf(crs) + 360) % 360;
+      wca = wcaOf(crs); c = Object.assign({}, c, { crs });
+    } else { wca = wcaOf(c.crs); hdg = (c.crs + wca + 360) % 360; }
+    const start = destPoint(st.site, (c.crs + 180) % 360, APR_NM * KM_PER_NM), sec = sec0;
+    return { c, hdg, wca, w, startFt, kt, play, siteM, start, sec, fpm: (startFt - APR_END_FT) / (sec / 60), deg: Math.atan2((startFt - APR_END_FT) * 0.3048, APR_NM * 1852) * 180 / Math.PI };
   }
   function aprUpdate() {
     const st = state; if (!st) return;
     const P = aprParams(st);
     const mmss = (s) => Math.floor(s / 60) + "分" + pad2(Math.round(s % 60)) + "秒";
-    $("aprSum").innerHTML = "進入針路 <b>" + brg3(toMag(P.c.crs)) + "M</b>（" + P.c.label + "、真方位 " + brg3(P.c.crs) + "）　開始点：救助現場の <b>" + brg3(toMag((P.c.crs + 180) % 360)) + "M・1.0NM</b><br>" +
+    $("aprSum").innerHTML = "機首方位 <b>" + brg3(toMag(P.hdg)) + "M</b>（" + (P.w ? "風 " + brg3(P.w.dir) + "（真）" + Math.round(P.w.kt) + "kt で横風修正 " + (Math.round(P.wca) > 0 ? "右" : Math.round(P.wca) < 0 ? "左" : "") + Math.abs(Math.round(P.wca)) + "°" : "風の情報なし・修正なし") + "）" +
+      "　進入針路 " + brg3(toMag(P.c.crs)) + "M（" + P.c.label + "）<br>開始点：救助現場の <b>" + brg3(toMag((P.c.crs + 180) % 360)) + "M・1.0NM</b><br>" +
       "高度 <b>" + P.startFt + "ft → " + APR_END_FT + "ft</b>（救助現場の上）　降下角 約<b>" + P.deg.toFixed(1) + "°</b>　降下率 約<b>" + Math.round(P.fpm) + "ft/min</b><br>" +
       "直上に着いたあと、真下を見ながら垂直に <b>" + APR_CLIMB_FT + "ft</b>（救助現場の上）まで上昇して停止（" + APR_CLIMB_FPM + "ft/min）<br>" +
       "所要 <b>" + mmss(P.sec) + "</b>（" + P.kt + "kt）＋上昇 <b>" + mmss((APR_CLIMB_FT - APR_END_FT) / APR_CLIMB_FPM * 60) + "</b>　再生 <b>" +
@@ -5537,7 +5601,7 @@
     }
     const n6 = (v) => v.toFixed(6), n1 = (v) => v.toFixed(1);
     const cam = (k) => "<Camera><longitude>" + n6(k.p.lon) + "</longitude><latitude>" + n6(k.p.lat) + "</latitude><altitude>" + n1(k.altM) +
-      "</altitude><heading>" + n1(P.c.crs) + "</heading><tilt>" + n1(k.tilt) + "</tilt><roll>0</roll><altitudeMode>absolute</altitudeMode></Camera>";
+      "</altitude><heading>" + n1(P.hdg) + "</heading><tilt>" + n1(k.tilt) + "</tilt><roll>0</roll><altitudeMode>absolute</altitudeMode></Camera>";
     const segSec = (P.sec / N) / P.play;
     let pl = "<gx:FlyTo><gx:duration>4</gx:duration><gx:flyToMode>bounce</gx:flyToMode>" + cam(keys[0]) + "</gx:FlyTo><gx:Wait><gx:duration>1.5</gx:duration></gx:Wait>";
     for (let i = 1; i <= N; i++) pl += "<gx:FlyTo><gx:duration>" + segSec.toFixed(2) + "</gx:duration><gx:flyToMode>smooth</gx:flyToMode>" + cam(keys[i]) + "</gx:FlyTo>";
@@ -5549,7 +5613,7 @@
     for (let i = 1; i <= NC; i++) pl += "<gx:FlyTo><gx:duration>" + (climbSec / NC / P.play).toFixed(2) + "</gx:duration><gx:flyToMode>smooth</gx:flyToMode>" + cam(over(low + (top - low) * i / NC)) + "</gx:FlyTo>";
     pl += "<gx:Wait><gx:duration>5</gx:duration></gx:Wait>";
     const siteName = esc(kmlSafe((siteMeta && siteMeta.name) || "救助現場"));
-    const desc = esc(kmlSafe("進入針路 " + brg3(toMag(P.c.crs)) + "M（" + P.c.label + "）／高度 " + P.startFt + "ft→" + APR_END_FT + "ft（救助現場の上）→ 真下を見ながら垂直上昇 " + APR_CLIMB_FT + "ft／" + P.kt + "kt／再生×" + P.play));
+    const desc = esc(kmlSafe("機首方位 " + brg3(toMag(P.hdg)) + "M／進入針路 " + brg3(toMag(P.c.crs)) + "M（" + P.c.label + "）／高度 " + P.startFt + "ft→" + APR_END_FT + "ft（救助現場の上）→ 真下を見ながら垂直上昇 " + APR_CLIMB_FT + "ft／" + P.kt + "kt／再生×" + P.play));
     const line = keys.map((k) => n6(k.p.lon) + "," + n6(k.p.lat) + "," + n1(k.altM)).concat([n6(keys[N].p.lon) + "," + n6(keys[N].p.lat) + "," + n1(top)]).join(" ");
     return '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2"><Document>' +
       "<name>アプローチ " + siteName + "</name><open>1</open><description>" + desc + "</description>" +
@@ -5569,7 +5633,7 @@
     const d = new Date(), ts = d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + "_" + pad2(d.getHours()) + pad2(d.getMinutes());
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([kml], { type: "application/vnd.google-earth.kml+xml" }));
-    a.download = "approach_" + ts + "_" + Math.round(toMag(P.c.crs)) + "M.kml";
+    a.download = "approach_" + ts + "_HDG" + String(Math.round(toMag(P.hdg)) || 360).padStart(3, "0") + "M.kml";
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     aprClose();
@@ -5590,4 +5654,5 @@
   // テスト用に公開
   window.__briefing = { parseCoord, fmtDMS, distKm, bearing, parseMetar, parseTaf, elemsLine, wxJudge, buildIpadPayload: () => buildIpadPayload(state), QR };
   focusPC($("siteInput"));
+  caseRestore();
 })();

@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="icon" href="icon.png">
 <title>山岳救助 出動前ブリーフィング</title>
-<link rel="stylesheet" href="style.css?v=a38ffc57">
+<link rel="stylesheet" href="style.css?v=25888e88">
 </head>
 <body>
 <!-- 読み込み失敗時の案内：style.css が読めれば非表示。app.js が動かないときも表示 -->
@@ -394,7 +394,7 @@
         <div class="apr-h">進入の方向</div>
         <label class="apr-opt"><input type="radio" name="aprDir" value="inbound" checked> <span>飛来方向（直前の地点 → 救助現場）</span> <b id="aprInbound"></b></label>
         <label class="apr-opt" id="aprWindOpt"><input type="radio" name="aprDir" value="wind"> <span>風上に向かって進入</span> <b id="aprWind"></b><small id="aprWindSrc"></small></label>
-        <label class="apr-opt"><input type="radio" name="aprDir" value="manual"> <span>方位を指定</span>
+        <label class="apr-opt"><input type="radio" name="aprDir" value="manual"> <span>機首方位を指定</span>
           <input type="number" id="aprManual" min="0" max="360" step="1" value="360" inputmode="numeric"> <span>°（磁方位）</span></label>
       </div>
       <div class="apr-sec">
@@ -591,9 +591,9 @@
 
 <script src="config.js?v=8797def2" charset="UTF-8"></script>
 <script src="userdata.js" charset="UTF-8" onerror="void 0"></script>
-<script src="share-css.js?v=76046a0e" charset="UTF-8"></script>
+<script src="share-css.js?v=f6813cff" charset="UTF-8"></script>
 <script src="hbcloud.js?v=e6749095" charset="UTF-8"></script>
-<script src="app.js?v=42c3398f" charset="UTF-8"></script>
+<script src="app.js?v=94f68411" charset="UTF-8"></script>
 <script>if (!window.__briefing) { var lw = document.getElementById("loadWarn"); if (lw) lw.style.setProperty("display", "block", "important"); }</script>
 </body>
 </html>
