@@ -1902,7 +1902,12 @@
     const h = focus === "hosp" && st.hosp;
     const p = h ? st.hosp : st.site, e = h ? st.elev.hosp : st.elev.site;
     const u = geSearchUrl(p, e && e.ok ? e.m : 0, h ? CFG.kmlHospRangeM || 800 : CFG.kmlSiteRangeM || 1500);
-    if (!window.open(u, "_blank")) location.assign(u);
+    // 新しいタブ（_blank）で開くと、Google Earth アプリに切り替わった後に白い空のタブが残る（12/3）。
+    // 同じタブのリンクとして開くと、iPad は Google Earth アプリを直接起動し、ブリーフィングの画面はそのまま残る
+    //（アプリが無いときはこのタブがブラウザ版 Google Earth になる。戻れば事案は自動で復元）
+    const a = document.createElement("a");
+    a.href = u; a.rel = "noopener";
+    document.body.appendChild(a); a.click(); a.remove();
   }
   async function downloadKml(simple, focus) {
     if (!state) return;
