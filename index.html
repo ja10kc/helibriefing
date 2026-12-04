@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="icon" href="icon.png">
 <title>山岳救助 出動前ブリーフィング</title>
-<link rel="stylesheet" href="style.css?v=25888e88">
+<link rel="stylesheet" href="style.css?v=1b01d945">
 </head>
 <body>
 <!-- 読み込み失敗時の案内：style.css が読めれば非表示。app.js が動かないときも表示 -->
@@ -37,7 +37,6 @@
     <button type="button" class="btn app-qr-btn pc-only" id="appQrBtn" title="iPadで読み込むアプリのQRコードを表示">📱 iPadアプリQR</button>
     <button type="button" class="btn ud-btn pc-only" id="udBtn" title="登録地点・設定を、いま開いているソフトのフォルダ（USB・デスクトップなど）に保存">💾 設定を保存</button>
     <button type="button" class="btn land-imp-btn" id="landImportBtn" title="場外離着陸場の一覧表（Excel）を読み込む・入力用テンプレートをダウンロード">📥 場外一覧を読み込む</button>
-    <button type="button" class="btn cloud-chip" id="cloudChip">📡</button>
     <div class="clock" id="clock">--:--:--</div>
   </div>
 </header>
@@ -154,7 +153,6 @@
       <button type="button" class="btn ghost" id="kmlSimpleBtn" title="地点と地表ルートのみの軽量版">KML 簡易版</button>
       <span class="alt-tb" id="altTb" title="巡航高度：この高度の風（気象庁MSM）で各区間の所要時間を計算"></span>
       <button type="button" class="btn kml pc-only" id="aprBtn" title="救助現場の手前1NMから現場上空200ftまで進入し、真下を見ながら1500ftまで垂直に上昇するアプローチを Google Earth Pro で再生するKML">🎬 アプローチ動画</button>
-      <button type="button" class="btn send pc-only" id="cloudSendBtn" title="ナビアプリ・iPadのブリーフィングアプリへインターネット経由で送信し、受信を確認する">📡 ナビへ送信</button>
       <button type="button" class="btn ipad" id="ipadQrBtn" title="救助現場までのルート（経由地・順番）をiPadアプリへ渡すQRコード">📱 iPad連携QR</button>
       <button type="button" class="btn ghost pc-only" id="mailToBtn" title="共有メールの配信先（隊員のメールアドレス）を追加・削除・編集">✉ 配信先</button>
       <button type="button" class="btn share pc-only" id="shareBtn" title="タイムライン・合計距離・救助活動時間・引継ぎ時間・ルート図を共有用ファイルにして、隊員へのメールを作成">📧 隊員へ共有</button>
@@ -588,11 +586,10 @@
 
 <div id="toast" class="toast"></div>
 
-<script src="config.js?v=8797def2" charset="UTF-8"></script>
+<script src="config.js?v=0a28e056" charset="UTF-8"></script>
 <script src="userdata.js" charset="UTF-8" onerror="void 0"></script>
-<script src="share-css.js?v=f6813cff" charset="UTF-8"></script>
-<script src="hbcloud.js?v=e6749095" charset="UTF-8"></script>
-<script src="app.js?v=9a18b2e8" charset="UTF-8"></script>
+<script src="share-css.js?v=0d26ba35" charset="UTF-8"></script>
+<script src="app.js?v=d03838e8" charset="UTF-8"></script>
 <script>if (!window.__briefing) { var lw = document.getElementById("loadWarn"); if (lw) lw.style.setProperty("display", "block", "important"); }</script>
 </body>
 </html>

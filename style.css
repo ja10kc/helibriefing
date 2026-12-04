@@ -799,11 +799,8 @@ html.touch .wm-box input[type=range]{width:160px}
 /* 右上のボタンが増えたので、狭い画面では詰める（タイトル・時計を折り返さない） */
 .top-right .btn,.clock{white-space:nowrap}
 .brand h1{white-space:nowrap}
-@media (max-width:1500px){.top-right{gap:8px}.app-qr-btn,.ud-btn,.land-imp-btn,.btn.cloud-chip{font-size:.88rem;padding:6px 10px}.clock{font-size:1.5rem}}
+@media (max-width:1500px){.top-right{gap:8px}.app-qr-btn,.ud-btn,.land-imp-btn{font-size:.88rem;padding:6px 10px}.clock{font-size:1.5rem}}
 @media (max-width:1400px){.top .sub{font-size:.8rem}.top h1{font-size:1.35rem}.clock{font-size:1.25rem}}
-/* 送受信（📡 Firebase） */
-.btn.send{background:#0f3a4a;border-color:var(--cyan);color:#fff}
-.btn.cloud-chip{padding:8px 14px;white-space:nowrap;background:var(--panel2)}
 /* 片道（帰投しない） */
 .oneway-banner{margin:0 0 12px;padding:12px 18px;border:3px solid var(--orange,#ff9f0a);border-radius:12px;background:#3a2a0a;color:#ffd08a;font-size:1.15rem;font-weight:800}
 .oneway-banner small{display:block;font-size:.85rem;font-weight:600;color:#f2d9b0;margin-top:2px}

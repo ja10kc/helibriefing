@@ -9,8 +9,6 @@ PC（USBから index.html を開く）でも、iPad（GitHub Pages のURLをSafa
 | index.html | 画面 |
 | style.css | 見た目（PC・iPad・印刷） |
 | app.js | 処理（計算・地図・空域・気象・KML・QR） |
-| hbcloud.js | 送受信（📡 Firebase）。ナビアプリ（rescue-nav）にも同じファイルを置く |
-| firebase_rules.json | Firebase Realtime Database のルール（コンソールに貼り付け） |
 | config.js | 設定（拠点・病院・ドッキングポイント・巡航速度・燃料など）※ここだけ編集 |
 | icon.png | iPadのホーム画面アイコン |
 | 使い方マニュアル.txt | 操作説明 |
@@ -30,11 +28,12 @@ PC（USBから index.html を開く）でも、iPad（GitHub Pages のURLをSafa
      古い config.js（enduranceMin: 75 の形式）のままでも、飛行可能時間は従来どおり75分になります
 3. 「Commit changes」→ 数分後に iPad の Safari で再読み込み（ホーム画面から起動している場合は一度閉じて開き直す）
    ※ 古い表示のままのときは、Safari でページを開いて下に引っ張って再読み込み
+   ※ 12/2 から：index.html の中に各ファイルの版番号（例 `app.js?v=0da9559d`）が入り、更新すると iPad が新しいファイルを読み直します。
+     そのため **app.js・style.css などを差し替えるときは、index.html も必ず一緒にアップロード**してください（index.html を上げないと古いファイルのままになることがあります）
 
-## 送受信（📡 Firebase）
-- 設定：config.js の `firebase`（apiKey・databaseURL）、`cloudTtlMin`（有効時間・既定60分）、`cloudAckAlertSec`（警報までの秒数・既定60秒）
-- GitHub 上の config.js を残して更新する場合は、`firebase` の設定を GitHub 上の config.js に追加してください（未設定だと「📡 未設定」と表示され、送受信は使えません）
-- Firebase コンソールの設定手順・データ形式・ナビアプリへの組み込みは「Firebase送受信仕様（hbc1）」を参照
+## ナビアプリ・iPad への受け渡し
+- 12/4 から QR コードだけで受け渡します（Firebase の送受信は廃止）。PC の「📱 iPad連携QR」を iPad のカメラで読み取ってください。
+- GitHub に hbcloud.js・firebase_rules.json が残っている場合は削除して構いません（使っていません）。
 
 ## 設定の変更
 `config.js` を GitHub 上で編集（鉛筆アイコン）→ Commit changes。数分で反映されます（iPad側は再読み込み）。

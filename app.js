@@ -12,7 +12,7 @@
    *  （USB を別のPCに差し替えても、同じ登録地点・設定で使える）。ここはほかの処理より先に実行すること。 */
   const UD_KEYS = ["heliBriefing.regPoints.v1", "heliBriefing.landing.v1", "heliBriefing.landing.prev.v1", "heliBriefing.landing.show.v1",
     "heliBriefing.shareMailTo.v1", "heliBriefing.fuel.v1", "heliBriefing.cruiseAlt.v1", "heliBriefing.approach.v1",
-    "heliBriefing.windmap.v1", "heliBriefing.windwin.v1", "hbCloud.lastEmail", "hbCloud.device.v1"];   // 送受信はメールアドレスと端末名だけ（パスワード・ログイン状態は保存しない）
+    "heliBriefing.windmap.v1", "heliBriefing.windwin.v1"];
   const UD_SYNC = "heliBriefing._syncAt", UD_DIRTY = "heliBriefing._dirty";
   const UD_FILE = window.HB_USERDATA && window.HB_USERDATA.data ? window.HB_USERDATA : null;
   let udAppliedAt = "";
@@ -4245,46 +4245,6 @@
   })();
 
 
-  /* ------------------------------------------------------------------
-   *  送受信（📡 Firebase）  hbcloud.js を使う
-   *   PC：「📡 ナビへ送信」→ 確認画面 → 送信 → 受信確認（ナビアプリが受信・反映したか）
-   *   受け取り（PC・iPad）：何も入力されていなければ自動で反映、入力済みなら確認してから反映
-   * ------------------------------------------------------------------ */
-  function cloudPayload() {
-    const st = state;
-    const ip = buildIpadPayload(st), bp = buildBriefPayload(st), o = bp.obj;
-    const enc = (x) => b64url(QR.utf8(JSON.stringify(x)));
-    const site = o.s[0] || "救助現場（" + fmtDMS(o.s[1], o.s[2]) + "）";
-    return {
-      hb1: enc(ip.obj), hbf: enc(o),
-      sum: { site, hosp: o.h ? (o.h[0] || "搬送先") : "", wp: o.w.length, dep: o.d ? o.d[0] : baseP.name, t: o.t || "",
-        text: "救助現場：" + site + "　搬送先：" + (o.h ? (o.h[0] || "（座標指定）") : "なし") + "　経由地：" + o.w.length + "か所" + (o.t ? "　出発 " + o.t : "") }
-    };
-  }
-  if (window.HBCloud) {
-    const fb = CFG.firebase || {};
-    HBCloud.init({
-      apiKey: fb.apiKey, databaseURL: fb.databaseURL, authUrl: fb.authUrl, tokenUrl: fb.tokenUrl, pollMs: fb.pollMs, fastPollMs: fb.fastPollMs, noStream: fb.noStream,
-      app: "brief", ttlMin: CFG.cloudTtlMin || 60, ackAlertSec: CFG.cloudAckAlertSec || 60,
-      onNotice: (t, e) => toast(t, e),
-      onQr: () => { if (state) openIpadQr(); else toast("先に「実行」してください", true); },
-      onResend: () => (state ? cloudPayload() : null)
-    });
-    HBCloud.receiver({
-      isEmpty: () => $("results").classList.contains("hidden") && !$("siteInput").value.trim(),
-      isBusy: () => false,
-      apply: (m) => {
-        const o = HBCloud.readHbf(m);
-        if (!o || o.v !== 1 || !o.s) throw new Error("形式が違います");
-        importBrief(o);
-      }
-    });
-    HBCloud.mountChip($("cloudChip"));
-    $("cloudSendBtn").addEventListener("click", () => {
-      if (!state) { toast("先に「実行」してください", true); return; }
-      HBCloud.openSend(cloudPayload());
-    });
-  } else { $("cloudChip").classList.add("hidden"); $("cloudSendBtn").classList.add("hidden"); }
 
   /* ------------------------------------------------------------------
    *  救助現場の風（地上・上空1500ft）
@@ -4840,8 +4800,7 @@
       ["共有メールの配信先", n(mt) + " 件"],
       ["燃料設定", localStorage.getItem("heliBriefing.fuel.v1") ? "燃料搭載量・単位・燃費・アイドル燃費" : "既定値"],
       ["巡航高度", fmtNum(cruiseAlt, 0) + "ft"],
-      ["アプローチ動画・風マップの設定", "進入方向・速度・表示の ON／OFF など"],
-      ["送受信（📡）のログインID", (j("hbCloud.lastEmail") || "なし") + "（パスワードは保存しません）"]
+      ["アプローチ動画・風マップの設定", "進入方向・速度・表示の ON／OFF など"]
     ];
   }
   function udRender(msg, bad) {
@@ -5670,4 +5629,6 @@
   window.__briefing = { parseCoord, fmtDMS, distKm, bearing, parseMetar, parseTaf, elemsLine, wxJudge, buildIpadPayload: () => buildIpadPayload(state), QR };
   focusPC($("siteInput"));
   caseRestore();
+  // 12/4 送受信（Firebase）を廃止：以前のログイン情報などが端末に残っていれば消す
+  try { Object.keys(localStorage).filter((k) => k.indexOf("hbCloud.") === 0).forEach((k) => localStorage.removeItem(k)); } catch (e) { /* 無視 */ }
 })();
