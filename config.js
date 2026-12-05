@@ -52,7 +52,7 @@ window.APP_CONFIG = {
   fuelUnit: "L",             // 単位："L"（ℓ）／"kg"／"gal"（米ガロン）
   fuelBurnPerHour: 360,      // 燃費：1時間あたりの燃料消費量（fuelUnit の単位）。燃料超過時の「○○ℓ燃料を追加してください。」にも使用
   handoverIdleBurnPerHour: 220, // 病院での引継ぎ中（アイドル）の燃費：1時間あたりの消費量（fuelUnit の単位）。画面の燃料欄でも変更可
-  fuelReserveMin: 15,        // 予備燃料 [分]（この時間分の燃料を残す）
+  fuelReserveMin: 20,        // 予備燃料 [分]（この時間分の燃料を残す）
   fuelDensityKgPerL: 0.8,    // 単位を kg に換算するときの比重 [kg/ℓ]（ジェット燃料の目安 0.8）
   activityCautionMin: 15,    // 救助活動時間がこの分数未満なら橙色で注意表示
 
