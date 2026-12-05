@@ -944,3 +944,5 @@ html.hb-ov-on,html.hb-ov-on body{overflow:hidden}
 .tl-bingo{top:-50px;height:58px}
 @media (max-width:760px){.tl-ftop{height:auto}}
 .tl-ftop{height:74px}
+.tl-half{font-size:.58em}
+.tl-ftop .tl-fc.bingo .tl-fv{white-space:nowrap}

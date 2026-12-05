@@ -5034,6 +5034,8 @@
     // 区間ごとの消費燃料（表示用。試運転は設定値、引継ぎはアイドル燃費そのまま）。帰投開始時の予定燃料は表示の数字と合うようにこの合計で求める
     const segFuel = (x) => x.cls === "su" && D.suFuel != null ? D.suFuel : x.cls === "hand" && D.ilpm != null ? x.min * D.ilpm : x.min * rate(x) * lpm;
     const bingo = i3 >= 0 ? (D.l3 + rsv) * lpm : null;
+    // 12/5 片側（左右タンクの片方）＝ Bingo の 1/2。計器が ℓ なので単位を変えても ℓ、安全側で切り上げ
+    const half = bingo != null && D.lpmL > 0 ? Math.ceil((D.l3 + rsv) * D.lpmL / 2 - 1e-9) : null;
     // 12/5 Bingo の線の位置は、救助活動時間を自動値（実行時の残り時間）にしたときの帰投開始で固定する。
     //   ＋−で救助活動時間を変えても線は動かず、帰投の始まりが線より右（遅い＝燃料不足側）か左かで見て分かる
     const c3fix = c3 - (segR ? segR.min : 0) + rAuto;
@@ -5044,7 +5046,7 @@
     const bl = Math.max(FW + 12, Math.min(bwT - BW, bx - BW / 2)), tip = Math.max(10, Math.min(BW - 10, bx - bl));
     const top = '<div class="tl-ftop">' +
       '<div class="tl-fc f0"><span class="tl-fl">出発時の燃料</span><b class="tl-fv">' + r0(fuel0) + fu + "</b></div>" +
-      (bingo != null ? '<div class="tl-fc bingo" style="left:' + bl + "px;width:" + BW + 'px;--tip:' + tip + 'px"><span class="tl-fl">Bingo Fuel（帰投開始）</span><b class="tl-fv">' + r0(bingo) + fu + '</b><span class="tl-fs">帰投 ' + r0(D.l3 * lpm) + fu + "＋最低残 " + r0(rsv * lpm) + fu + "（" + rsv + "分）</span></div>"
+      (bingo != null ? '<div class="tl-fc bingo" style="left:' + bl + "px;width:" + BW + 'px;--tip:' + tip + 'px"><span class="tl-fl">Bingo Fuel（帰投開始）</span><b class="tl-fv">' + r0(bingo) + fu + (half != null ? '（<span class="tl-half">片側</span> ' + half + "ℓ）" : "") + '</b><span class="tl-fs">帰投 ' + r0(D.l3 * lpm) + fu + "＋最低残 " + r0(rsv * lpm) + fu + "（" + rsv + "分）</span></div>"
         : '<div class="tl-fc bingo none" style="left:' + (FW + 12) + 'px"><span class="tl-fl">Bingo Fuel</span><b class="tl-fv">―</b><span class="tl-fs">帰投しない（片道）</span></div>') +
       "</div>";
     // 区間ごとの所要時間・場所・消費燃料（帯の下）
@@ -5114,7 +5116,7 @@
     if ($("tlIdleNote")) $("tlIdleNote").textContent = idleNote();
     const V = tlView({ l1: fl[0].min, l2: hosp ? fl[1].min : 0, l3: st.oneWay ? 0 : hosp ? fl[2].min : fl[1].min, hosp, oneWay: !!st.oneWay, arrive: P.arrive, act: P.act, off: tlRescueOff,
       hand: tlHand, hr: P.hr, limit: P.limit, rsv: P.rsv, flyNote: P.wind ? "風込み・巡航 " + fmtNum(cruiseAlt, 0) + "ft" : "無風", dep: $("tlDep").value || nowHHMM(), lpm: LPM(), fu: fuelULabel(), bw: $("tlBar").clientWidth || 800,
-      su: P.su, suF: P.suF, suFuel: fromL(startupL(), fuel.unit), ilpm: fromL(idleL(), fuel.unit) / 60, fuel0: fromL(fuel.L, fuel.unit) });
+      su: P.su, suF: P.suF, lpmL: fuel.burnL / 60, suFuel: fromL(startupL(), fuel.unit), ilpm: fromL(idleL(), fuel.unit) / 60, fuel0: fromL(fuel.L, fuel.unit) });
     tlTopSet(V.top);
     $("tlRescue").textContent = V.rescue + "分";
     $("tlRescueSub").innerHTML = V.sub;
@@ -5298,7 +5300,7 @@
     function render() {
       const act = actOf();
       const V = tlView({ l1: D.l1, l2: D.l2, l3: D.l3, hosp: D.hosp, oneWay: !!D.oneWay, arrive: !!D.arrive, act, off, hand, hr: hrOf(), flyNote: D.flyNote || "", limit: limitOf(), rsv: F ? F.rsv : (D.rsv || 0), dep: $("tlDep").value || now(), lpm: lpmOf(), fu: F ? UL[F.unit] : "ℓ", bw: $("tlBar").clientWidth || 800,
-        su: D.su || 0, suF: suFOf(), suFuel: D.suL != null ? D.suL * (F ? per(F.unit) : 1) : null, ilpm: F && F.idleL ? F.idleL * per(F.unit) / 60 : null, fuel0: F ? F.L * per(F.unit) : null });
+        su: D.su || 0, suF: suFOf(), lpmL: F ? F.burnL / 60 : (D.lpm || 6), suFuel: D.suL != null ? D.suL * (F ? per(F.unit) : 1) : null, ilpm: F && F.idleL ? F.idleL * per(F.unit) / 60 : null, fuel0: F ? F.L * per(F.unit) : null });
       $("tlHandCtrl").classList.toggle("hidden", !D.hosp);
       $("tlRescue").textContent = V.rescue + "分"; $("tlRescueSub").innerHTML = V.sub; $("tlHand").textContent = hand + "分";
       $("tlBar").innerHTML = V.bar; $("tlAxis").style.height = V.axisH + "px"; $("tlAxis").innerHTML = V.axis; $("tlSum").innerHTML = V.sum;
