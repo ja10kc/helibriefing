@@ -4990,8 +4990,12 @@
     const rate = (x) => (x.cls === "hand" ? (x.min > 0 ? handFuel / x.min : 0) : x.cls === "su" ? (x.min > 0 ? (D.suF || 0) / x.min : 0) : 1);
     const used = segs.reduce((a, x) => a + x.min, 0);                     // 時刻上の全行程（分）
     const usedF = segs.reduce((a, x) => a + x.min * rate(x), 0);          // 燃料上の全行程（飛行分）
-    const limit = D.limit, spare = limit - usedF;
-    const rsv = Math.max(0, D.rsv || 0), endu = limit + rsv;   // 予備燃料で飛べる時間（燃料限界の先に表示）
+    // 12/5 端数の処理：燃料の残りが1分ぶん未満（救助活動時間は1分単位のため出る端数）は、全行程がちょうど燃料限界で終わるように表示をそろえる
+    //   端数は救助活動時間を自動値にしたときの全行程で求め、＋−で救助活動時間を変えても同じ端数を除く（帯の目盛・Bingo の線がずれないように）
+    const segR = segs.find((x) => x.cls === "rescue"), rAuto = D.arrive ? rescue : Math.max(0, D.act);
+    const fr = D.limit - (usedF - (segR ? segR.min : 0) + rAuto), snap = fr >= 0 && fr < 1 - 1e-9;
+    const limit = snap ? D.limit - fr : D.limit, spare = limit - usedF;
+    const rsv = Math.max(0, D.rsv || 0), endu = limit + rsv;   // snap 時は予備も全行程の直後から   // 予備燃料で飛べる時間（燃料限界の先に表示）
     // 燃料（飛行分）→ 出発からの経過時刻（分）。引継ぎ中は燃料の減りが遅い
     const f2c = (f) => {
       let c = 0, fu = 0;
@@ -5030,14 +5034,18 @@
     // 区間ごとの消費燃料（表示用。試運転は設定値、引継ぎはアイドル燃費そのまま）。帰投開始時の予定燃料は表示の数字と合うようにこの合計で求める
     const segFuel = (x) => x.cls === "su" && D.suFuel != null ? D.suFuel : x.cls === "hand" && D.ilpm != null ? x.min * D.ilpm : x.min * rate(x) * lpm;
     const bingo = i3 >= 0 ? (D.l3 + rsv) * lpm : null;
-    const atRet = i3 >= 0 ? fuel0 - segs.slice(0, i3).reduce((a, x) => a + Math.round(segFuel(x)), 0) : null;
+    // 12/5 Bingo の線の位置は、救助活動時間を自動値（実行時の残り時間）にしたときの帰投開始で固定する。
+    //   ＋−で救助活動時間を変えても線は動かず、帰投の始まりが線より右（遅い＝燃料不足側）か左かで見て分かる
+    const c3fix = c3 - (segR ? segR.min : 0) + rAuto;
     // 帯（overflow:hidden）の外に名札を出すため、時刻目盛の側に置いて帯の上へ重ねる
-    const bingoEl = bingo != null ? '<div class="tl-bingo" style="left:calc(' + pct(c3) + '% - 2px)" title="Bingo Fuel（帰投開始）"><span>Bingo ' + r0(bingo) + fu + "</span></div>" : "";
+    const bingoEl = bingo != null ? '<div class="tl-bingo" style="left:calc(' + pct(c3fix) + '% - 2px)" title="Bingo Fuel（帰投開始）"></div>' : "";
+    // 12/5 出発時の燃料は左端、Bingo Fuel は帯の Bingo の線の真上（左の欄と重なるときは右へずらす。右端からはみ出さない）
+    const bwT = D.bw || 800, FW = 150, BW = 250, bx = pct(c3fix) / 100 * bwT;
+    const bl = Math.max(FW + 12, Math.min(bwT - BW, bx - BW / 2)), tip = Math.max(10, Math.min(BW - 10, bx - bl));
     const top = '<div class="tl-ftop">' +
-      '<div class="tl-fc"><div class="tl-fl">出発時の燃料</div><div class="tl-fv">' + r0(fuel0) + fu + "</div></div>" +
-      (bingo != null ? '<div class="tl-fc bingo"><div class="tl-fl">Bingo Fuel（帰投開始）</div><div class="tl-fv">' + r0(bingo) + fu + '</div><div class="tl-fs">帰投 ' + r0(D.l3 * lpm) + fu + "＋最低残 " + r0(rsv * lpm) + fu + "（" + rsv + "分）</div></div>" +
-        '<div class="tl-fc' + (atRet < bingo ? " bad" : "") + '"><div class="tl-fl">帰投開始時の予定燃料</div><div class="tl-fv">' + r0(atRet) + fu + '</div><div class="tl-fs">' + (atRet >= bingo ? "Bingo より " + r0(atRet - bingo) + fu + " 多い" : "⚠ Bingo を " + r0(bingo - atRet) + fu + " 下回る") + "</div></div>"
-        : '<div class="tl-fc"><div class="tl-fl">Bingo Fuel</div><div class="tl-fv">―</div><div class="tl-fs">帰投しない（片道）</div></div>') +
+      '<div class="tl-fc f0"><span class="tl-fl">出発時の燃料</span><b class="tl-fv">' + r0(fuel0) + fu + "</b></div>" +
+      (bingo != null ? '<div class="tl-fc bingo" style="left:' + bl + "px;width:" + BW + 'px;--tip:' + tip + 'px"><span class="tl-fl">Bingo Fuel（帰投開始）</span><b class="tl-fv">' + r0(bingo) + fu + '</b><span class="tl-fs">帰投 ' + r0(D.l3 * lpm) + fu + "＋最低残 " + r0(rsv * lpm) + fu + "（" + rsv + "分）</span></div>"
+        : '<div class="tl-fc bingo none" style="left:' + (FW + 12) + 'px"><span class="tl-fl">Bingo Fuel</span><b class="tl-fv">―</b><span class="tl-fs">帰投しない（片道）</span></div>') +
       "</div>";
     // 区間ごとの所要時間・場所・消費燃料（帯の下）
     let info = "", cpos = 0;
@@ -5068,7 +5076,7 @@
     const suTxt = D.su > 0 ? "試運転 <b>" + D.su + "分</b>　＋　" : "";
     let sum2 = "";
     const sum = suTxt + "飛行 <b>" + fly + "分</b>" + (D.flyNote ? '<small class="tl-idle">（' + D.flyNote + "）</small>" : "") + "　＋　" + rName + " <b>" + rescue + "分</b>" + (D.hosp ? "　＋　引継 <b>" + D.hand + "分</b>" + (hr < 1 && D.hand > 0 ? '<small class="tl-idle">（アイドル：燃料は飛行 ' + handFuel + "分ぶん）</small>" : "") : "") +
-      "　＝　<b>" + Math.ceil(used) + "分</b>（燃料での飛行可能時間 " + limit + "分" + (rsv > 0 ? "＋予備 " + rsv + "分" : "") + "）" +
+      "　＝　<b>" + Math.ceil(used) + "分</b>（燃料での飛行可能時間 " + D.limit + "分" + (rsv > 0 ? "＋予備 " + rsv + "分" : "") + "）" +
       (D.oneWay ? '<div class="tl-oneway">⚠ 片道（帰投しない）：到着地で給油が必要です</div>' : "");
     // 残飛行時間：燃料限界まで（予備燃料を残す）／予備燃料を含めた燃料切れまで。マイナスは不足
     const totMin = (endu - usedF) >= 0 ? Math.floor(endu - usedF + 1e-9) : -Math.ceil(usedF - endu - 1e-9);

@@ -932,3 +932,15 @@ html.hb-ov-on,html.hb-ov-on body{overflow:hidden}
 @media print{.tl-fc{background:#fff;border-color:#000;color:#000}.tl-fc .tl-fl,.tl-fc .tl-fs{color:#333}.tl-fc.bingo .tl-fv{color:#000}.tl-bingo{border-color:#000}.tl-bingo span{background:#fff;color:#000;border:1px solid #000}.tl-si,.tl-si b{color:#000}}
 @media (max-width:760px){.tl-ftop{grid-template-columns:minmax(0,1fr)}}
 .tl-bingo{top:-52px;height:60px}
+.tl-ftop{grid-template-columns:repeat(2,minmax(0,1fr));max-width:900px}
+
+/* 12/5 燃料の欄を小さく：出発時の燃料は左端、Bingo Fuel は帯の Bingo の線の真上 */
+.tl-ftop{position:relative;display:block;height:58px;max-width:none;margin:0}
+#tlFuelTop{margin:4px 0 10px}
+.tl-ftop .tl-fc{position:absolute;bottom:0;padding:4px 10px;border-radius:8px;display:flex;flex-direction:column;line-height:1.25}
+.tl-ftop .tl-fc.f0{left:0;width:150px}
+.tl-ftop .tl-fc .tl-fl{font-size:.75rem}.tl-ftop .tl-fc .tl-fv{font-size:1.25rem}.tl-ftop .tl-fc .tl-fs{font-size:.72rem;white-space:nowrap}
+.tl-ftop .tl-fc.bingo:not(.none)::after{content:"";position:absolute;top:100%;left:var(--tip,50%);transform:translateX(-50%);border:7px solid transparent;border-top-color:#ffd60a}
+.tl-bingo{top:-50px;height:58px}
+@media (max-width:760px){.tl-ftop{height:auto}}
+.tl-ftop{height:74px}
