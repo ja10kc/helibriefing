@@ -944,5 +944,18 @@ html.hb-ov-on,html.hb-ov-on body{overflow:hidden}
 .tl-bingo{top:-50px;height:58px}
 @media (max-width:760px){.tl-ftop{height:auto}}
 .tl-ftop{height:74px}
-.tl-half{font-size:.58em}
+.tl-half{font-size:.85em}
 .tl-ftop .tl-fc.bingo .tl-fv{white-space:nowrap}
+/* 12/6 雷の監視：地点ごとの一覧 */
+.thp-tbl{border-collapse:collapse;width:100%;font-size:.95rem}
+.thp-tbl th{color:#b3c2d1;font-weight:600;text-align:left;padding:4px 8px;border-bottom:1px solid #3d5064;font-size:.85rem}
+.thp-tbl td{padding:5px 8px;border-bottom:1px solid #263442;color:#f2f6fa}
+.thp-tbl tr.al td{background:rgba(255,59,48,.22)}.thp-tbl tr.wn td{background:rgba(255,159,10,.12)}.thp-tbl tr.off td{color:#7d93a8}
+.thp-st{display:inline-block;min-width:74px;text-align:center;border-radius:6px;padding:1px 8px;font-weight:700;font-size:.85rem;white-space:nowrap}
+.thp-st.ok{background:#1c3d27;color:#30d158}.thp-st.wn{background:#4a3410;color:#ffb340}.thp-st.al{background:#ff3b30;color:#fff}.thp-st.off{background:#26313c;color:#8a9bab}
+.thp-pt{font-weight:700}.thp-pt small{color:#b3c2d1;font-weight:400;margin-left:6px}
+.thp-cbs{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;font-size:.9rem;color:#b3c2d1}
+.thp-cb{display:inline-flex;align-items:center;gap:4px;color:#f2f6fa;cursor:pointer}
+.thp-cb input{width:18px;height:18px}
+.th-endtag.th-ret{color:#32d4ff;border-color:#32d4ff}
+.th-head u,.th-alert u{text-decoration-thickness:2px;text-underline-offset:3px}

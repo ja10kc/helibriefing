@@ -1042,7 +1042,7 @@
     loadWx(state);
     loadSiteWind(state);
     loadWindMap(state);                      // 風マップと、風込みの所要時間に使う
-    thStart(state.site);                     // 雷の監視（実行のたびに自動で再開）
+    thStart(state);                          // 雷の監視（全地点）（実行のたびに自動で再開）
 
     if ($("autoKml").checked && document.documentElement.dataset.build !== "ipad") downloadKml();
   }
@@ -3434,28 +3434,52 @@
 
   // ---- 取得と表示 ----
   /* ------------------------------------------------------------------
-   *  雷の監視（気象庁 雷活動度＝雷ナウキャスト。12/2 追加・案A）
-   *   ・救助現場から半径 10／15／20km 以内の雷を、気象庁の更新（10分ごと）に合わせて調べる
-   *   ・帯：緑＝雷なし／橙＝半径外に雷・半径内に弱い雷・近づく見込み（音なし）／赤＝半径内に警報の強さ以上の雷（警報音）
-   *   ・🔕 音を止める：音だけ止める。もっと近い（3km以上）・もっと強い雷が入ったら再び鳴らす
-   *   ・⏹ 監視を終了（帰投）：2回押し。以後は音を鳴らさず、表示だけ続ける。「実行」で自動再開
+   *  雷の監視（気象庁 雷活動度＝雷ナウキャスト。12/2 追加・案A／12/6 全地点に拡張）
+   *   ・出発地・経由地・救助現場・搬送先・帰投先の各地点から半径 10／20／30NM 以内の雷を、気象庁の更新（10分ごと）に合わせて調べる
+   *     （出発地と帰投先が同じ場所なら1つにまとめる。「監視する地点」のチェックで地点の種類ごとに外せる）
+   *   ・帯：緑＝雷なし／橙＝半径外に雷・半径内に弱い雷・近づく見込み（音なし）／赤＝いずれかの地点の半径内に警報の強さ以上の雷（警報音）
+   *   ・警報音は全地点で鳴らす。🔕 音を止める：音だけ止める。もっと近い（約1.5NM以上）・もっと強い雷、別の地点の警報が入ったら再び鳴らす
+   *   ・⏹ 監視を終了（帰投）：2回押し。以後は帰投先だけ監視を続ける（警報音も鳴る）。
+   *     帰投先がない（片道）とき・帰投先だけの監視中に「⏹ 監視を終了（着陸）」を2回押すと、音を鳴らさず表示だけ続ける。「実行」で自動再開
    *   データ：https://www.jma.go.jp/bosai/jmatile/data/nowc/targetTimes_N3.json（要素 thns）
    *           タイル …/nowc/{basetime}/none/{validtime}/surf/thns/{z}/{x}/{y}.png（色で活動度を判定）
+   *           タイル（z8＝約130km四方）は全地点で共通に1回だけ読む（地点を増やしても通信量はほぼ変わらない）
    * ------------------------------------------------------------------ */
   const TH_KEY = "heliBriefing.thunder.v1", TH_BASE = "https://www.jma.go.jp/bosai/jmatile/data/nowc/";
-  const TH_Z = 8, TH_SCAN_KM = 45, TH_POLL_MS = 2 * 60 * 1000, TH_CLOSER_KM = 3;
+  const KM_NM = 1.852, TH_RS = [10, 20, 30];
+  const TH_Z = 8, TH_SCAN_KM = 90, TH_POLL_MS = 2 * 60 * 1000, TH_CLOSER_KM = 2.8;
   const TH_LV = ["", "雷の可能性あり", "雷あり", "やや激しい雷", "激しい雷"];
   const TH_COL = ["", "#f2e700", "#ff9f0a", "#ff3b30", "#c13cff"];
-  let thSet = { r: 15, lv: 2 };
+  const TH_CAT = [["dep", "出発地"], ["wp", "経由地"], ["site", "救助現場"], ["hosp", "搬送先"], ["ret", "帰投先"]];
+  let thSet = { r: 10, lv: 2 };
   try { Object.assign(thSet, JSON.parse(localStorage.getItem(TH_KEY) || "{}")); } catch (e) { /* 初期値 */ }
-  if ([10, 15, 20].indexOf(+thSet.r) < 0) thSet.r = 15;
+  if (TH_RS.indexOf(+thSet.r) < 0) thSet.r = 10;      // 12/6 km（10/15/20）→ NM（10/20/30）。旧設定は 10NM に
   if ([1, 2].indexOf(+thSet.lv) < 0) thSet.lv = 2;
   const thSave = () => { try { localStorage.setItem(TH_KEY, JSON.stringify(thSet)); } catch (e) { /* 保存不可 */ } };
-  const th = { site: null, ended: 0, muted: null, timer: null, beepT: null, base: "", res: null, err: "", log: [], open: false, endSure: 0, seq: 0, busy: false, alerting: false };
+  const th = { site: null, pts: [], off: {}, retOnly: 0, ended: 0, muted: null, timer: null, beepT: null, base: "", res: null, err: "", log: [], open: false, endSure: 0, seq: 0, busy: false, alerting: false };
+  const thRkm = () => thSet.r * KM_NM;
+  const thNm = (km) => Math.max(1, Math.round(km / KM_NM)) + "NM";
   const thHm = (ms) => { const d = new Date(ms); return pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
   const thUtc = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12), +s.slice(12, 14) || 0);
   const thDir = (b) => DIR16[Math.round(b / 22.5) % 16];
   function thLog(t) { if (th.test && t.indexOf("🧪") !== 0) t = "【テスト】" + t; th.log.unshift(thHm(Date.now()) + "　" + t); th.log.length = Math.min(th.log.length, 30); }
+
+  // 監視する地点の一覧（実行した経路から作る）
+  function thPtsOf(st) {
+    const L = [], add = (k, n, sub, p, ret) => { if (p && isFinite(p.lat) && isFinite(p.lon)) L.push({ k, n, sub: sub || "", lat: +p.lat, lon: +p.lon, ret: !!ret }); };
+    const same = !st.oneWay && st.ret && st.dep && distKm(st.dep, st.ret) < 0.5;
+    add("dep", same ? "出発地・帰投先" : "出発地", st.dep && st.dep.name, st.dep, same);
+    (st.wps || []).forEach((w) => add("wp", w.code || "経由地", w.name && w.name !== w.code ? w.name : "", w));
+    add("site", "救助現場", "", st.site);
+    if (st.hosp) add("hosp", "搬送先", st.hosp.name, st.hosp);
+    if (!st.oneWay && !same) add("ret", "帰投先", st.ret && st.ret.name, st.ret, true);
+    L.forEach((p, i) => { p.i = i; });
+    return L;
+  }
+  const thCatOf = (p) => (p.k === "dep" && p.ret ? "dep" : p.k);
+  const thHasRet = () => th.pts.some((p) => p.ret);
+  // いま監視している地点（チェックを外した種類・帰投先だけの監視中は除く）
+  const thActive = () => th.pts.filter((p) => !th.off[thCatOf(p)] && (!th.retOnly || p.ret));
 
   // 画素の色 → 活動度（0＝なし）。config.js の thunderColors [[r,g,b,活動度],…] があればそれに一番近い色で判定
   function thLevel(r, g, b, a) {
@@ -3475,8 +3499,10 @@
     if (h < 75) return 1;                            // 黄：雷の可能性あり
     return 0;
   }
-  // タイル1枚を読み、救助現場から TH_SCAN_KM 以内の雷の格子を集める
-  async function thTile(url, tx, ty, site, out) {
+  // 格子1つ → 各地点までの距離（ds[i]）を付ける。どの地点からも TH_SCAN_KM より遠い格子は捨てる
+  const thCell = (lv, p, pts) => { const ds = pts.map((q) => distKm(q, p)); return Math.min.apply(null, ds) <= TH_SCAN_KM ? { lv, p, ds } : null; };
+  // タイル1枚を読み、いずれかの地点から TH_SCAN_KM 以内の雷の格子を集める
+  async function thTile(url, tx, ty, pts, out) {
     let r;
     try { r = await fetch(url, { cache: "no-store" }); }
     catch (e) { throw new Error("気象庁のサイトから読み込めません（通信・ブラウザの制限）"); }
@@ -3493,27 +3519,29 @@
         const lv = thLevel(px[k], px[k + 1], px[k + 2], px[k + 3]);
         if (!lv) continue;
         const gx = (tx * 256 + (i + 0.5) * S) / (256 * n), gy = (ty * 256 + (j + 0.5) * S) / (256 * n);
-        const p = { lat: deg(Math.atan(Math.sinh(Math.PI * (1 - 2 * gy)))), lon: gx * 360 - 180 };
-        const d = distKm(site, p);
-        if (d <= TH_SCAN_KM) out.push({ d, lv, p });
+        const c = thCell(lv, { lat: deg(Math.atan(Math.sinh(Math.PI * (1 - 2 * gy)))), lon: gx * 360 - 180 }, pts);
+        if (c) out.push(c);
       }
     }
   }
-  async function thCells(base, valid, site) {
-    const n = 2 ** TH_Z, dLat = TH_SCAN_KM / 111, dLon = TH_SCAN_KM / (111 * Math.cos(rad(site.lat)));
+  async function thCells(base, valid, pts) {
+    const n = 2 ** TH_Z, tiles = new Set();
     const tX = (lon) => Math.floor((lon + 180) / 360 * n);
     const tY = (lat) => Math.floor((1 - Math.log(Math.tan(rad(lat)) + 1 / Math.cos(rad(lat))) / Math.PI) / 2 * n);
-    const out = [], jobs = [];
-    for (let x = tX(site.lon - dLon); x <= tX(site.lon + dLon); x++)
-      for (let y = tY(site.lat + dLat); y <= tY(site.lat - dLat); y++)
-        jobs.push(thTile(TH_BASE + base + "/none/" + valid + "/surf/thns/" + TH_Z + "/" + x + "/" + y + ".png", x, y, site, out));
-    await Promise.all(jobs);
+    pts.forEach((s) => {   // 全地点の範囲をまとめ、同じタイルは1回だけ読む
+      const dLat = TH_SCAN_KM / 111, dLon = TH_SCAN_KM / (111 * Math.cos(rad(s.lat)));
+      for (let x = tX(s.lon - dLon); x <= tX(s.lon + dLon); x++)
+        for (let y = tY(s.lat + dLat); y <= tY(s.lat - dLat); y++) tiles.add(x + "/" + y);
+    });
+    const out = [];
+    await Promise.all(Array.from(tiles).map((xy) => { const [x, y] = xy.split("/").map(Number); return thTile(TH_BASE + base + "/none/" + valid + "/surf/thns/" + TH_Z + "/" + xy + ".png", x, y, pts, out); }));
     return out;
   }
+  const thRealPts = () => (th.test ? th.test.saved.pts : th.pts);
   // 最新の時刻を確かめ、新しければ読み直す
   async function thTick(force) {
-    const site = thRealSite();
-    if (!site || th.busy) return;
+    const pts = thRealPts();
+    if (!pts || !pts.length || th.busy) return;
     const my = ++th.seq;
     th.busy = true;
     try {
@@ -3523,15 +3551,16 @@
       const base = list.map((e) => e.basetime).sort().pop();
       if (!force && base === th.base && (th.test ? th.test.saved.res : th.res)) { th.err = ""; return; }
       const vts = Array.from(new Set(list.filter((e) => e.basetime === base).map((e) => e.validtime))).sort();
-      const all = await Promise.all(vts.map((v) => thCells(base, v, site)));
-      if (my !== th.seq || site !== thRealSite()) return;
+      const all = await Promise.all(vts.map((v) => thCells(base, v, pts)));
+      if (my !== th.seq || pts !== thRealPts()) return;
       const now = all[vts.indexOf(base)] || all[0] || [];
       const fc = vts.map((v, i) => ({ t: thUtc(v), min: (thUtc(v) - thUtc(base)) / 60000, cells: all[i] })).filter((f) => f.min > 0);
       th.base = base; th.err = "";
       const res = { at: thUtc(base), now, fc };
       if (th.test) {                              // テスト中：本物の結果は裏で保持。本物の警報なら即テストを中止
         th.test.saved.res = res;
-        if (now.some((c) => c.d <= thSet.r && c.lv >= thSet.lv)) { thTestStop("real"); return; }
+        const S = th.test.saved, act = pts.filter((p) => !(S.off || {})[thCatOf(p)] && (!S.retOnly || p.ret));
+        if (!S.ended && now.some((c) => c.lv >= thSet.lv && act.some((p) => c.ds[p.i] <= thRkm()))) { thTestStop("real"); return; }
       } else { th.res = res; thJudge(); }
     } catch (e) {
       if (my === th.seq) { th.err = e.message || String(e); }
@@ -3540,36 +3569,41 @@
       thRender();
     }
   }
-  // 半径・警報の強さで判定し、警報音を決める
+  // 地点ごとに半径・警報の強さで判定し、警報音を決める
   function thJudge() {
     const R = th.res; if (!R) return;
-    const r = thSet.r, thr = thSet.lv, now = R.now;
-    const inR = now.filter((c) => c.d <= r);
-    const hits = inR.filter((c) => c.lv >= thr);
-    const nearest = (arr) => arr.reduce((a, c) => (!a || c.d < a.d ? c : a), null);
-    const top = hits.length ? hits.reduce((a, c) => (c.lv > a.lv || (c.lv === a.lv && c.d < a.d) ? c : a), hits[0]) : null;
-    // 1時間先までの予測：警報の強さ以上が、いつ・どこまで近づくか
-    let enter = null, closest = null;
-    R.fc.forEach((f) => {
-      const n = nearest(f.cells.filter((c) => c.lv >= thr));
-      if (n && (!closest || n.d < closest.d)) closest = { d: n.d, min: f.min };
-      if (!enter && n && n.d <= r) enter = { d: n.d, min: f.min };
+    const rk = thRkm(), thr = thSet.lv, warnKm = Math.min(TH_SCAN_KM, rk * 2.5);
+    const nearest = (arr, i) => arr.reduce((a, c) => (!a || c.ds[i] < a.ds[i] ? c : a), null);
+    const per = thActive().map((pt) => {
+      const i = pt.i, inR = R.now.filter((c) => c.ds[i] <= rk), hits = inR.filter((c) => c.lv >= thr);
+      const top = hits.length ? hits.reduce((a, c) => (c.lv > a.lv || (c.lv === a.lv && c.ds[i] < a.ds[i]) ? c : a), hits[0]) : null;
+      // 1時間先までの予測：警報の強さ以上が、いつ・どこまで近づくか
+      let enter = null, closest = null;
+      R.fc.forEach((f) => {
+        const n = nearest(f.cells.filter((c) => c.lv >= thr), i);
+        if (n && (!closest || n.ds[i] < closest.d)) closest = { d: n.ds[i], min: f.min };
+        if (!enter && n && n.ds[i] <= rk) enter = { d: n.ds[i], min: f.min };
+      });
+      const near = nearest(R.now, i), weak = inR.length ? inR.reduce((a, c) => (c.lv > a.lv || (c.lv === a.lv && c.ds[i] < a.ds[i]) ? c : a)) : null;
+      const st = hits.length ? "alert" : (weak || (near && near.ds[i] <= warnKm) || enter) ? "warn" : "ok";
+      return { pt, st, top, nearHit: nearest(hits, i), near, nearIn: near && near.ds[i] <= warnKm ? near : null, weak, enter, closest };
     });
-    const lvAt = (min) => { const l = []; for (let v = 4; v >= 1; v--) { const n = nearest(inR.filter((c) => c.lv === v)); if (n) l.push(n); } return l; };
-    const st = hits.length ? "alert" : (now.length || enter) ? "warn" : "ok";
-    const prev = R.st;
-    Object.assign(R, { st, top, near: nearest(now), nearHit: nearest(hits), inList: lvAt(), enter, closest, r, thr });
-    // 警報音
+    const alerts = per.filter((x) => x.st === "alert");
+    const st = alerts.length ? "alert" : per.some((x) => x.st === "warn") ? "warn" : "ok";
+    const top = alerts.length ? alerts.reduce((a, x) => (x.top.lv > a.top.lv || (x.top.lv === a.top.lv && x.top.ds[x.pt.i] < a.top.ds[a.pt.i]) ? x : a)) : null;
+    const prev = R.st, prevKeys = R.alertKeys || [];
+    Object.assign(R, { st, per, top, alerts, alertKeys: alerts.map((x) => x.pt.i), r: thSet.r, thr });
+    // 警報音（全地点）
     if (st === "alert") {
-      const sev = { lv: top.lv, d: nearest(hits).d };
-      if (prev !== "alert") thLog("⚠ 半径" + r + "km以内に雷：" + thDir(bearing(th.site, top.p)) + " " + Math.round(top.d) + "km（活動度" + top.lv + "）");
+      alerts.forEach((x) => { if (prevKeys.indexOf(x.pt.i) < 0) thLog("⚠ " + x.pt.n + "の半径" + thSet.r + "NM以内に雷：" + thDir(bearing(x.pt, x.top.p)) + " " + thNm(x.top.ds[x.pt.i]) + "（活動度" + x.top.lv + "）"); });
       if (th.ended) { /* 監視終了中は鳴らさない */ }
-      else if (th.muted && (sev.lv > th.muted.lv || sev.d < th.muted.d - TH_CLOSER_KM)) {
-        thLog("⚠ さらに近い・強い雷のため、もう一度鳴らします"); th.muted = null;
+      else if (th.muted) {
+        const worse = alerts.find((x) => { const m = th.muted[x.pt.i]; return !m || x.top.lv > m.lv || x.nearHit.ds[x.pt.i] < m.d - TH_CLOSER_KM; });
+        if (worse) { thLog("⚠ " + worse.pt.n + "：さらに近い・強い雷のため、もう一度鳴らします"); th.muted = null; }
       }
       th.alerting = !th.ended && !th.muted;
     } else {
-      if (prev === "alert") thLog("半径" + r + "km以内の雷がなくなりました");
+      if (prev === "alert") thLog("各地点の半径" + thSet.r + "NM以内の雷がなくなりました");
       th.muted = null; th.alerting = false;
     }
     if (th.alerting) thBeepOn(); else thBeepOff();
@@ -3594,10 +3628,11 @@
   function thBeepOff() { if (th.beepT) { clearInterval(th.beepT); th.beepT = null; } }
 
   // 監視の開始（「実行」のたびに自動で再開）・音を止める・終了
-  function thStart(site) {
+  function thStart(st) {
     if (th.test) thTestStop("quiet");
-    th.site = { lat: site.lat, lon: site.lon }; th.ended = 0; th.muted = null; th.alerting = false; th.res = null; th.base = ""; th.err = ""; th.endSure = 0;
-    th.log = []; thLog("監視開始（半径" + thSet.r + "km・活動度" + thSet.lv + "以上で警報）");
+    th.site = { lat: st.site.lat, lon: st.site.lon }; th.pts = thPtsOf(st); th.off = {}; th.retOnly = 0;
+    th.ended = 0; th.muted = null; th.alerting = false; th.res = null; th.base = ""; th.err = ""; th.endSure = 0;
+    th.log = []; thLog("監視開始（" + th.pts.map((p) => p.n).join("・") + "／半径" + thSet.r + "NM・活動度" + thSet.lv + "以上で警報）");
     thBeepOff(); clearInterval(th.timer);
     th.timer = setInterval(() => thTick(false), TH_POLL_MS);
     thRender(); thTick(true);
@@ -3605,22 +3640,34 @@
   function thStop() {   // 事案削除：監視をやめ表示を消す
     if (th.test) thTestStop("quiet");
     clearInterval(th.timer); thBeepOff();
-    th.site = null; th.res = null; th.ended = 0; th.muted = null; th.alerting = false; th.log = [];
+    th.site = null; th.pts = []; th.off = {}; th.retOnly = 0; th.res = null; th.ended = 0; th.muted = null; th.alerting = false; th.log = [];
     thRender();
   }
   function thMute() {
     const R = th.res; if (!R || R.st !== "alert") return;
     thTestPoke();
-    th.muted = { lv: R.top.lv, d: R.nearHit.d }; th.alerting = false; thBeepOff();
-    thLog("🔕 警報音を止めました（さらに近い・強い雷が入ったら再び鳴らします）"); thRender();
+    th.muted = {}; R.alerts.forEach((x) => { th.muted[x.pt.i] = { lv: x.top.lv, d: x.nearHit.ds[x.pt.i] }; });
+    th.alerting = false; thBeepOff();
+    thLog("🔕 警報音を止めました（さらに近い・強い雷、別の地点の警報が入ったら再び鳴らします）"); thRender();
   }
+  // ⏹ 2回押し。1段目（帰投）：帰投先だけの監視に切り替える。帰投先がないとき・帰投先だけの監視中（着陸）：監視を終了
   function thEnd() {
     thTestPoke();
     if (!th.endSure) { th.endSure = Date.now(); thRender(); setTimeout(() => { if (th.endSure && Date.now() - th.endSure >= 4900) { th.endSure = 0; thRender(); } }, 5000); return; }
-    th.endSure = 0; th.ended = Date.now(); th.alerting = false; th.muted = null; thBeepOff();
-    thLog("⏹ 監視を終了しました（帰投）"); thRender();
+    th.endSure = 0; th.muted = null;
+    if (!th.retOnly && thHasRet()) {
+      th.retOnly = Date.now();
+      const rp = th.pts.find((p) => p.ret);
+      th.off[thCatOf(rp)] = false;   // 帰投先は必ず監視
+      thLog("⏹ 帰投：" + rp.n + "（" + (rp.sub || "") + "）だけ監視を続けます");
+      thJudge();
+    } else {
+      th.ended = Date.now(); th.alerting = false; thBeepOff();
+      thLog(th.retOnly ? "⏹ 監視を終了しました（着陸）" : "⏹ 監視を終了しました");
+    }
+    thRender();
   }
-  function thResume() { th.ended = 0; th.muted = null; thLog("▶ 監視を再開しました"); thJudge(); thRender(); }
+  function thResume() { th.ended = 0; th.retOnly = 0; th.muted = null; thLog("▶ 全地点の監視を再開しました"); thJudge(); thRender(); }
 
   /* 警報のテスト（12/2 追加・案3）
    *  🧪 警報テスト：模擬の雷を救助現場（実行前は拠点）の近くに置き、本番と同じ赤い帯・警報音を出す。3分で自動終了
@@ -3630,27 +3677,26 @@
   const TH_TEST_MS = 3 * 60 * 1000, TH_TEST_BRG = 240;
   const TH_TOUR = [
     ["雷がないとき", "緑の帯だけが出ます。音は鳴りません。"],
-    ["半径の外に雷・近づく見込み", "橙の帯で知らせます（音は鳴りません）。何分後に半径内に入る見込みかも表示します。"],
-    ["半径の内に雷 → 警報", "画面の上に赤い帯が出て、画面のふちが赤く光り、ブザー（ブーーーッ）が6秒ごとに鳴ります。タブ名にも「⚡ 雷」が付きます。"],
+    ["半径の外に雷・近づく見込み", "橙の帯で知らせます（音は鳴りません）。どの地点に何分後に半径内に入る見込みかも表示します。"],
+    ["半径の内に雷 → 警報", "画面の上に赤い帯が出て、画面のふちが赤く光り、ブザー（ブーーーッ）が6秒ごとに鳴ります。どの地点の雷かも表示し、タブ名にも「⚡ 雷」が付きます。"],
     ["音を止める", "赤い帯の「🔕 音を止める」を押してください。ブザーとふちの光が止まり、赤い帯は残ります。"],
-    ["さらに近づいた・強くなった", "止めた時より3km以上近づいた（または強くなった）ので、もう一度警報音が鳴ります。"],
-    ["監視を終了（帰投）", "帰投を決めたら「⏹ 監視を終了（帰投）」を2回押します。以後は音が鳴らず、表示だけ続きます。"],
-    ["体験は以上です", "本番では「▶ 実行」を押すたびに監視が自動で始まります。「✕ テストを終了」で元の状態に戻ります。"],
+    ["さらに近づいた・強くなった", "止めた時より約1.5NM以上近づいた（または強くなった・別の地点に警報が出た）ので、もう一度警報音が鳴ります。"],
+    ["監視を終了（帰投）", "帰投を決めたら「⏹ 監視を終了（帰投）」を2回押します。以後は帰投先だけを監視し、帰投先の半径内の雷では警報音が鳴ります。着陸したら「⏹ 監視を終了（着陸）」を2回押すと音が鳴らなくなります。"],
+    ["体験は以上です", "本番では「▶ 実行」を押すたびに、出発地・経由地・救助現場・搬送先・帰投先の監視が自動で始まります。「✕ テストを終了」で元の状態に戻ります。"],
   ];
-  const thRealSite = () => (th.test ? th.test.saved.site : th.site);
   const thRealAlert = () => !th.test && th.res && th.res.st === "alert" && !th.ended;
-  function thCluster(d, lv) {                       // 模擬の雷のかたまり（中心＋周りの弱い格子）
+  function thCluster(d, lv) {                       // 模擬の雷のかたまり（中心＋周りの弱い格子）。救助現場（実行前は拠点）の近く
     const out = [], c = th.site;
     // [外側へ km, 横へ km, 活動度]：弱い格子は外側に置く（いちばん近い雷＝設定した強さになるように）
     [[0, 0, lv], [0, 0.9, lv], [0, -0.9, lv], [1, 0, lv - 1], [1, 1.2, lv - 1], [2, 0, lv - 2]].forEach(([dx, dy, l]) => {
       if (l < 1) return;
       const p = destPoint(destPoint(c, TH_TEST_BRG, d + dx), TH_TEST_BRG + 90, dy);
-      out.push({ d: distKm(c, p), lv: l, p });
+      out.push({ lv: l, p, ds: th.pts.map((q) => distKm(q, p)) });
     });
     return out;
   }
   function thTestData(step) {
-    const r = thSet.r, at = Date.now();
+    const r = thRkm(), at = Date.now();
     if (th.test.kind === "quick") return { at, now: thCluster(Math.min(8, r - 3), 3), fc: [] };
     if (step === 0) return { at, now: [], fc: [] };
     if (step === 1) return { at, now: thCluster(r + 10, 2), fc: [{ t: at + 20 * 60000, min: 20, cells: thCluster(r - 3, 3) }] };
@@ -3666,10 +3712,13 @@
     if (thRealAlert()) { toast("本物の雷の警報が出ているため、テストはできません", true); return; }
     if (th.test) thTestStop("quiet");
     th.menu = false;
-    const saved = { site: th.site, res: th.res, muted: th.muted, ended: th.ended, alerting: th.alerting, endSure: th.endSure };
+    const saved = { site: th.site, pts: th.pts, off: th.off, retOnly: th.retOnly, res: th.res, muted: th.muted, ended: th.ended, alerting: th.alerting, endSure: th.endSure };
     thBeepOff();
     th.test = { kind, step: 0, saved, until: Date.now() + TH_TEST_MS, iv: null };
     th.site = saved.site || { lat: baseP.lat, lon: baseP.lon, pre: true };
+    // 実行前は拠点1地点（出発地・帰投先）で模擬する
+    th.pts = saved.site ? saved.pts : [{ k: "dep", n: "拠点", sub: baseP.name || "", lat: baseP.lat, lon: baseP.lon, ret: true, i: 0 }];
+    th.off = {}; th.retOnly = 0;
     th.ended = 0; th.muted = null; th.alerting = false; th.endSure = 0; th.res = null;
     thLog("🧪【テスト】" + (kind === "quick" ? "警報テストを開始" : "雷警報の体験を開始") + "（模擬データ。" + (saved.site ? "救助現場" : "拠点") + "の周り）");
     try { if (!thCtx) thCtx = new (window.AudioContext || window.webkitAudioContext)(); if (thCtx.state === "suspended") thCtx.resume(); } catch (e) { /* 音なし */ }
@@ -3684,7 +3733,7 @@
   function thTestGo(step) {
     const T = th.test; if (!T) return;
     T.step = Math.max(0, Math.min(TH_TOUR.length - 1, step)); thTestPoke();
-    if (T.kind === "tour" && T.step <= 2) { th.ended = 0; th.muted = null; th.endSure = 0; }
+    if (T.kind === "tour" && T.step <= 2) { th.ended = 0; th.retOnly = 0; th.muted = null; th.endSure = 0; }
     th.res = thTestData(T.step);
     thJudge(); thTestPanel(); thRender();
   }
@@ -3726,20 +3775,36 @@
     if (th.test && th.site && th.site.pre) thRender();   // 実行前は帯をこの中に表示
   }
 
-  // 表示
+  // 表示：経路全体の小さな地図（各地点に半径の円、雷の格子）
   function thMini(R) {
-    const S = 150, c = S / 2, k = (S / 2 - 6) / 22;      // 半径22km を枠いっぱいに
-    let h = '<svg class="th-mini" viewBox="0 0 ' + S + " " + S + '" width="' + S + '" height="' + S + '"><rect width="' + S + '" height="' + S + '" rx="8" fill="#13202b"/>';
+    const W = 300, H = 230, pts = th.pts; if (!pts.length) return "";
+    const rk = thRkm(), act = thActive(), stOf = {};
+    if (R && R.per) R.per.forEach((x) => { stOf[x.pt.i] = x.st; });
+    const cl = Math.cos(rad(pts[0].lat)), pad = rk / 111 + 0.02;
+    const la = pts.map((p) => p.lat), lo = pts.map((p) => p.lon);
+    const lat0 = Math.min.apply(null, la) - pad, lat1 = Math.max.apply(null, la) + pad, lon0 = Math.min.apply(null, lo) - pad / cl, lon1 = Math.max.apply(null, lo) + pad / cl;
+    const sc = Math.min((W - 8) / ((lon1 - lon0) * cl), (H - 8) / (lat1 - lat0));
+    const ox = (W - (lon1 - lon0) * cl * sc) / 2, oy = (H - (lat1 - lat0) * sc) / 2;
+    const X = (lon) => (lon - lon0) * cl * sc + ox, Y = (lat) => H - ((lat - lat0) * sc + oy), kp = sc / 111;
+    let h = '<svg class="th-mini" viewBox="0 0 ' + W + " " + H + '" width="' + W + '" height="' + H + '"><defs><clipPath id="thMiniC"><rect width="' + W + '" height="' + H + '" rx="8"/></clipPath></defs><rect width="' + W + '" height="' + H + '" rx="8" fill="#13202b"/><g clip-path="url(#thMiniC)">';
     if (R) R.now.forEach((q) => {
-      if (q.d > 22) return;
-      const b = rad(bearing(th.site, q.p)), x = c + Math.sin(b) * q.d * k, y = c - Math.cos(b) * q.d * k;
-      h += '<rect x="' + (x - 1.6).toFixed(1) + '" y="' + (y - 1.6).toFixed(1) + '" width="3.2" height="3.2" fill="' + TH_COL[q.lv] + '"/>';
+      const x = X(q.p.lon), y = Y(q.p.lat); if (x < -3 || y < -3 || x > W + 3 || y > H + 3) return;
+      h += '<rect x="' + (x - 1.8).toFixed(1) + '" y="' + (y - 1.8).toFixed(1) + '" width="3.6" height="3.6" fill="' + TH_COL[q.lv] + '"/>';
     });
-    [10, 15, 20].forEach((rr) => {
-      const on = rr === thSet.r;
-      h += '<circle cx="' + c + '" cy="' + c + '" r="' + (rr * k).toFixed(1) + '" fill="none" stroke="' + (on ? (R && R.st === "alert" ? "#ff3b30" : "#32d4ff") : "#3d5064") + '" stroke-width="' + (on ? 2 : 1) + '"' + (on ? "" : ' stroke-dasharray="3 3"') + "/>";
+    // 経路（出発地→経由地→現場→搬送先→帰投先の順。点線）
+    h += '<polyline points="' + pts.concat(pts[0].ret ? [pts[0]] : []).map((p) => X(p.lon).toFixed(1) + "," + Y(p.lat).toFixed(1)).join(" ") + '" fill="none" stroke="#7d93a8" stroke-width="1.3" stroke-dasharray="4 3"/>';
+    pts.forEach((p) => {
+      const on = act.indexOf(p) >= 0, s = stOf[p.i], c = !on ? "#3d5064" : s === "alert" ? "#ff3b30" : s === "warn" ? "#ff9f0a" : "#32d4ff";
+      h += '<circle cx="' + X(p.lon).toFixed(1) + '" cy="' + Y(p.lat).toFixed(1) + '" r="' + (rk * kp).toFixed(1) + '" fill="none" stroke="' + c + '" stroke-width="' + (on && s && s !== "ok" ? 2 : 1.1) + '"' + (on && s && s !== "ok" ? "" : ' stroke-dasharray="3 3"') + "/>";
     });
-    h += '<circle cx="' + c + '" cy="' + c + '" r="3.5" fill="#ff3b30"/><text x="' + c + '" y="12" text-anchor="middle" font-size="10" fill="#b3c2d1">N</text></svg>';
+    pts.forEach((p) => {
+      const on = act.indexOf(p) >= 0, f = !on ? "#5a6b7c" : p.k === "site" ? "#ff3b30" : p.k === "hosp" ? "#ffffff" : p.k === "wp" ? "#ffd60a" : "#32d4ff";
+      h += '<circle cx="' + X(p.lon).toFixed(1) + '" cy="' + Y(p.lat).toFixed(1) + '" r="' + (p.k === "wp" ? 3 : 4) + '" fill="' + f + '"/>' +
+        '<text x="' + (X(p.lon) + 6).toFixed(1) + '" y="' + (Y(p.lat) - 5).toFixed(1) + '" font-size="10.5" fill="' + (on ? "#dde6ef" : "#6d7f91") + '">' + esc(p.k === "dep" || p.k === "ret" ? (p.sub || p.n).replace(/（.*$/, "") : p.n) + "</text>";
+    });
+    const bar = Math.max(10, Math.round(rk * kp));
+    h += '</g><text x="' + (W / 2) + '" y="12" text-anchor="middle" font-size="10" fill="#b3c2d1">N</text>' +
+      '<line x1="8" y1="' + (H - 9) + '" x2="' + (8 + bar) + '" y2="' + (H - 9) + '" stroke="#b3c2d1" stroke-width="2"/><text x="' + (12 + bar) + '" y="' + (H - 5) + '" font-size="10" fill="#b3c2d1">' + thSet.r + "NM</text></svg>";
     return h;
   }
   function thRender() {
@@ -3748,41 +3813,69 @@
     if (!th.site) { box.innerHTML = ""; box.className = "th-band hidden"; if (top) top.classList.add("hidden"); thTitle(false); topLayout(); return; }
     const TT = th.test ? "🧪【テスト】" : "";
     const R = th.res, r = thSet.r;
-    const seg = '<span class="th-seg">' + [10, 15, 20].map((v) => '<button type="button" data-thr="' + v + '"' + (v === r ? ' class="on"' : "") + ">" + v + "km</button>").join("") + "</span>";
-    const where = (q) => thDir(bearing(th.site, q.p)) + " " + Math.max(1, Math.round(q.d)) + "km";
+    const seg = '<span class="th-seg">' + TH_RS.map((v) => '<button type="button" data-thr="' + v + '"' + (v === r ? ' class="on"' : "") + ">" + v + "NM</button>").join("") + "</span>";
+    const where = (x, q) => thDir(bearing(x.pt, q.p)) + " " + thNm(q.ds[x.pt.i]);
     const upd = th.test ? "【テスト】模擬データ" : R ? "気象庁 雷ナウキャスト " + thHm(R.at) : "";
+    const per = R && R.per ? R.per : [];
     let cls = "ok", head = "", line = "";
     if (th.err && !R) { cls = "err"; head = "⚡ 雷の情報を取得できません"; line = esc(th.err); }
     else if (!R) { cls = "wait"; head = "⚡ 雷の情報を取得中…"; }
-    else if (R.st === "alert") { cls = "alert"; head = "⚡ 半径" + r + "km以内に雷：" + where(R.top) + "（活動度" + R.top.lv + " " + TH_LV[R.top.lv] + "）"; }
-    else if (R.st === "warn") {
+    else if (!per.length) { cls = "wait"; head = "⚡ 監視する地点がありません"; line = "下の「監視する地点」にチェックを入れてください"; }
+    else if (R.st === "alert") {
+      cls = "alert"; const x = R.top;
+      head = "⚡ 半径" + r + "NM以内に雷：<u>" + esc(x.pt.n) + "</u>の" + where(x, x.top) + "（活動度" + x.top.lv + " " + TH_LV[x.top.lv] + "）" + (R.alerts.length > 1 ? "　ほか " + (R.alerts.length - 1) + "地点" : "");
+    } else if (R.st === "warn") {
       cls = "warn";
-      const inWeak = R.now.filter((q) => q.d <= r);
-      if (inWeak.length) { const q = inWeak.reduce((a, b) => (b.lv > a.lv ? b : a)); head = "⚡ 半径内に弱い雷"; line = where(q) + "（活動度" + q.lv + "）"; }
-      else if (R.near) { head = "⚡ 半径外に雷"; line = where(R.near) + "（活動度" + R.near.lv + "）"; }
+      const w = per.filter((x) => x.weak).sort((a, b) => b.weak.lv - a.weak.lv || a.weak.ds[a.pt.i] - b.weak.ds[b.pt.i])[0];
+      const n = per.filter((x) => x.nearIn).sort((a, b) => a.nearIn.ds[a.pt.i] - b.nearIn.ds[b.pt.i])[0];
+      if (w) head = "⚡ 半径内に弱い雷：<u>" + esc(w.pt.n) + "</u>の" + where(w, w.weak) + "（活動度" + w.weak.lv + "）";
+      else if (n) head = "⚡ 半径外に雷：<u>" + esc(n.pt.n) + "</u>の" + where(n, n.nearIn) + "（活動度" + n.nearIn.lv + "）";
       else head = "⚡ 雷が近づく見込み";
-      if (R.enter) line += (line ? "・" : "") + R.enter.min + "分後に半径内（" + Math.round(R.enter.d) + "km）の見込み";
-      else if (R.closest && R.closest.d < TH_SCAN_KM) line += (line ? "・" : "") + "1時間以内に最も近づいて " + Math.round(R.closest.d) + "km の見込み";
-    } else { head = "⚡ 雷なし"; line = "1時間先まで半径内に入る見込みなし"; }
+      const e = per.filter((x) => x.enter).sort((a, b) => a.enter.min - b.enter.min)[0];
+      if (e) line = esc(e.pt.n) + "：" + e.enter.min + "分後に半径内（" + thNm(e.enter.d) + "）の見込み";
+    } else { head = "⚡ 雷なし"; line = "1時間先まで各地点の半径内に入る見込みなし"; }
     if (th.ended) cls += " ended";
     if (th.test) { cls += " test"; head = TT + head; }
     if (th.err && R) line += '　<span class="th-bad">⚠ 最新の取得に失敗（' + esc(th.err) + "）</span>";
-    const btns = (R && R.st === "alert" && !th.ended ? (th.muted ? '<span class="th-muted">🔕 音を止めています（悪化したら鳴らします）</span>' : '<button type="button" class="btn th-b" data-tha="mute">🔕 音を止める</button>') : "") +
-      (th.ended ? '<button type="button" class="btn th-b" data-tha="resume">▶ 監視を再開</button>'
-        : '<button type="button" class="btn th-b th-end" data-tha="end">' + (th.endSure ? "⏹ 本当に終了（もう一度押す）" : "⏹ 監視を終了（帰投）") + "</button>");
-    let h = '<div class="th-row"><b class="th-head">' + head + "</b>" + (cls.indexOf("alert") === 0 ? "" : '<span class="th-r">' + (pre ? "拠点" : "救助現場") + "から半径</span>" + seg + "<span>以内</span>") +
-      (line ? '<span class="th-line">' + line + "</span>" : "") +
-      (th.ended ? '<span class="th-endtag">監視終了 ' + thHm(th.ended) + "（帰投）・音は鳴りません</span>" : "") +
+    const alertNow = R && R.st === "alert" && !th.ended;
+    const endLbl = th.retOnly ? "⏹ 監視を終了（着陸）" : thHasRet() ? "⏹ 監視を終了（帰投）" : "⏹ 監視を終了";
+    const endBtn = '<button type="button" class="btn th-b th-end" data-tha="end">' + (th.endSure ? "⏹ 本当に" + (th.retOnly || !thHasRet() ? "終了" : "帰投先だけに") + "（もう一度押す）" : endLbl) + "</button>";
+    const resumeBtn = (th.ended || th.retOnly) ? '<button type="button" class="btn th-b" data-tha="resume">▶ 全地点の監視に戻す</button>' : "";
+    const btns = (alertNow ? (th.muted ? '<span class="th-muted">🔕 音を止めています（悪化したら鳴らします）</span>' : '<button type="button" class="btn th-b" data-tha="mute">🔕 音を止める</button>') : "") +
+      (th.ended ? "" : endBtn) + resumeBtn;
+    const rp = th.pts.find((p) => p.ret);
+    const modeTag = th.ended ? '<span class="th-endtag">監視終了 ' + thHm(th.ended) + "・音は鳴りません</span>"
+      : th.retOnly ? '<span class="th-endtag th-ret">帰投中 ' + thHm(th.retOnly) + "〜：" + esc(rp ? rp.n + (rp.sub ? "（" + rp.sub + "）" : "") : "帰投先") + "だけ監視</span>" : "";
+    let h = '<div class="th-row"><b class="th-head">' + head + "</b>" + (cls.indexOf("alert") === 0 ? "" : '<span class="th-r">' + (pre ? "拠点" : th.retOnly ? "帰投先" : "各地点") + "から半径</span>" + seg + "<span>以内</span>") +
+      (line ? '<span class="th-line">' + line + "</span>" : "") + modeTag +
       '<span class="th-upd">' + upd + "</span>" +
       (R && R.st === "alert" ? "" : '<button type="button" class="btn mini th-more" data-tha="more">' + (th.open ? "閉じる ▴" : "詳しく ▾") + "</button>") + "</div>";
     const big = R && R.st === "alert";
     if (big || th.open) {
-      const lst = R ? (R.inList || []).map((q) => "<div>" + where(q) + "：活動度" + q.lv + "（" + TH_LV[q.lv] + "）</div>").join("") : "";
-      const fc = R ? (R.enter ? R.enter.min + "分後に半径内（" + Math.round(R.enter.d) + "km）に入る見込み" : R.closest ? "1時間以内に最も近づいて " + Math.round(R.closest.d) + "km の見込み（活動度" + thSet.lv + "以上）" : R.st === "alert" ? "10分後以降は " + TH_SCAN_KM + "km 以内に活動度" + thSet.lv + "以上の見込みなし（弱まる・離れる見込み）" : "1時間先まで " + TH_SCAN_KM + "km 以内に活動度" + thSet.lv + "以上の見込みなし") : "";
+      // 地点ごとの一覧
+      const byI = {}; per.forEach((x) => { byI[x.pt.i] = x; });
+      const stTag = { ok: '<span class="thp-st ok">なし</span>', warn: "", alert: '<span class="thp-st al">⚡ 警報</span>' };
+      const rows = th.pts.map((p) => {
+        const x = byI[p.i];
+        const nm = '<span class="thp-pt">' + esc(p.n) + (p.sub && p.sub.indexOf(p.n) !== 0 ? "<small>" + esc(p.sub) + "</small>" : "") + "</span>";
+        if (!x) return '<tr class="off"><td>' + nm + '</td><td><span class="thp-st off">' + (th.retOnly && !p.ret ? "監視終了" : "監視しない") + "</span></td><td>—</td><td>—</td></tr>";
+        const st = x.st === "warn" ? '<span class="thp-st wn">' + (x.weak ? "弱い雷" : x.enter ? "近づく見込み" : "半径外") + "</span>" : stTag[x.st];
+        const q = x.st === "alert" ? x.top : x.weak || x.near;
+        const near = q ? where(x, q) + "（活動度" + q.lv + "）" : "—";
+        const fc = x.st === "alert" ? (x.enter ? x.enter.min + "分後も半径内（" + thNm(x.enter.d) + "）の見込み" : "10分後以降は弱まる・離れる見込み") : x.enter ? x.enter.min + "分後に半径内（" + thNm(x.enter.d) + "）の見込み" : x.closest && x.closest.d <= TH_SCAN_KM ? "最も近づいて " + thNm(x.closest.d) + "（半径外）" : "見込みなし";
+        return '<tr class="' + (x.st === "alert" ? "al" : x.st === "warn" ? "wn" : "") + '"><td>' + nm + "</td><td>" + st + "</td><td>" + near + "</td><td>" + fc + "</td></tr>";
+      }).join("");
+      const tbl = '<table class="thp-tbl"><tr><th>地点</th><th>状況（半径' + r + "NM）</th><th>いちばん近い雷</th><th>1時間以内の予測（活動度" + thSet.lv + "以上）</th></tr>" + rows + "</table>";
+      // 監視する地点（種類ごと。出発地と帰投先が同じなら1つ）
+      const cats = TH_CAT.filter(([k]) => th.pts.some((p) => thCatOf(p) === k)).map(([k, n]) => {
+        const lab = k === "dep" && th.pts.some((p) => p.k === "dep" && p.ret) ? "出発地・帰投先" : n;
+        const lock = th.retOnly && th.pts.some((p) => p.ret && thCatOf(p) === k);
+        return '<label class="thp-cb"><input type="checkbox" data-thoff="' + k + '"' + (th.off[k] ? "" : " checked") + (lock ? " disabled" : "") + "> " + lab + "</label>";
+      }).join("");
       h += '<div class="th-detail">' + thMini(R) + '<div class="th-info">' +
         (big ? '<div class="th-r2">' + seg + "</div>" : "") +
-        (lst ? '<div class="th-lst"><b>半径' + r + "km以内</b>" + lst + "</div>" : '<div class="muted">半径' + r + "km以内に雷はありません" + (R && R.near ? "（いちばん近い雷：" + where(R.near) + "・活動度" + R.near.lv + "）" : "") + "</div>") +
-        (fc ? '<div class="muted">予測：' + fc + "</div>" : "") +
+        tbl +
+        (pre ? "" : '<div class="thp-cbs">監視する地点：' + cats + "</div>") +
         '<div class="th-opt">警報を出す強さ：<span class="th-seg">' + [1, 2].map((v) => '<button type="button" data-thl="' + v + '"' + (v === thSet.lv ? ' class="on"' : "") + ">活動度" + v + "以上</button>").join("") + "</span>" +
           '<span class="th-lvdesc"><span><b>活動度1</b>：雷の可能性あり（今は雷がないが、今後落雷のおそれ）</span><span><b>活動度2</b>：雷あり（電光が見え雷鳴が聞こえる。落雷の可能性が高い）</span></span></div>' +
         '<div class="th-btns">' + btns + "</div>" +
@@ -3791,29 +3884,40 @@
         '<div class="muted">' + upd + "（10分ごとに更新。最大10分ほど遅れます）　" +
         '<button type="button" class="btn mini" data-tha="jma" title="別のウィンドウで開きます（閉じてもブリーフィングは閉じません）">🗗 気象庁の雷活動度を開く（別ウィンドウ）</button>　' +
         "判断の補助です。最終判断は気象情報・目視で行ってください</div></div></div>";
-    } else if (th.ended) h += '<div class="th-btns th-btns-s"><button type="button" class="btn th-b" data-tha="resume">▶ 監視を再開</button></div>';
+    } else if (th.ended || th.retOnly) h += '<div class="th-btns th-btns-s">' + resumeBtn + (th.retOnly && !th.ended ? endBtn : "") + "</div>";
     box.className = "th-band card " + cls;
     box.innerHTML = h;
     // 画面上部の赤い帯（半径内の雷・監視中）
     if (top) {
-      const show = !!(R && R.st === "alert" && !th.ended);
+      const show = !!alertNow;
       top.classList.toggle("hidden", !show);
       // 画面のふちを赤く光らせる（12/2 ユーザー選択 3）：音が鳴っている間だけ。音を止める・監視終了で止める
       let edge = $("thEdge");
       if (!edge) { edge = document.createElement("div"); edge.id = "thEdge"; edge.className = "th-edge"; document.body.appendChild(edge); }
       edge.classList.toggle("on", show && !th.muted);
-      topLayout();   // 上の帯の分だけ画面を下げる
       top.classList.toggle("test", !!th.test);
-      if (show) top.innerHTML = "<b>" + TT + "⚡ 雷：" + (pre ? "拠点" : "救助現場") + "の" + where(R.top) + "（活動度" + R.top.lv + " " + TH_LV[R.top.lv] + "）</b>" +
-        (th.muted ? '<span class="th-muted">🔕 音を止めています</span>' : '<button type="button" class="btn th-b" data-tha="mute">🔕 音を止める</button>') +
-        '<button type="button" class="btn th-b th-end" data-tha="end">' + (th.endSure ? "⏹ 本当に終了（もう一度押す）" : "⏹ 監視を終了（帰投）") + "</button>";
+      if (show) {
+        const x = R.top;
+        top.innerHTML = "<b>" + TT + "⚡ 雷：<u>" + esc(x.pt.n) + "</u>の" + where(x, x.top) + "（活動度" + x.top.lv + " " + TH_LV[x.top.lv] + "）" + (R.alerts.length > 1 ? "　ほか " + R.alerts.filter((a) => a !== x).map((a) => esc(a.pt.n)).join("、") : "") + "</b>" +
+          (th.muted ? '<span class="th-muted">🔕 音を止めています</span>' : '<button type="button" class="btn th-b" data-tha="mute">🔕 音を止める</button>') + endBtn;
+      }
+      topLayout();   // 上の帯の分だけ画面を下げる
     }
-    thTitle(R && R.st === "alert" && !th.ended);
+    thTitle(alertNow);
   }
   function thTitle(on) {
     const t0 = document.title.replace(/^⚡(【テスト】)? 雷 — /, "");
     document.title = on ? "⚡" + (th.test ? "【テスト】" : "") + " 雷 — " + t0 : t0;
   }
+  document.addEventListener("change", (e) => {   // 監視する地点のチェック
+    const c = e.target.closest && e.target.closest("[data-thoff]");
+    if (!c || !th.site) return;
+    thTestPoke();
+    th.off[c.dataset.thoff] = !c.checked;
+    const lab = (TH_CAT.find((x) => x[0] === c.dataset.thoff) || [, ""])[1];
+    thLog((c.checked ? "☑ 監視に加えました：" : "☐ 監視から外しました：") + lab);
+    thJudge(); thRender();
+  });
   document.addEventListener("click", (e) => {
     const b = e.target.closest && e.target.closest("[data-thr],[data-thl],[data-tha]");
     if (!b) return;
@@ -3825,14 +3929,14 @@
     if (a === "tnext" || a === "tprev") return thTestGo(th.test.step + (a === "tnext" ? 1 : -1));
     if (!th.site) return;
     thTestPoke();
-    if (b.dataset.thr) { thSet.r = +b.dataset.thr; thSave(); thLog("半径を" + thSet.r + "kmに変更"); thJudge(); thRender(); }
+    if (b.dataset.thr) { thSet.r = +b.dataset.thr; thSave(); thLog("半径を" + thSet.r + "NMに変更"); thJudge(); thRender(); }
     else if (b.dataset.thl) { thSet.lv = +b.dataset.thl; thSave(); thLog("警報を活動度" + thSet.lv + "以上に変更"); thJudge(); thRender(); }
     else if (b.dataset.tha === "mute") thMute();
     else if (b.dataset.tha === "end") thEnd();
     else if (b.dataset.tha === "resume") thResume();
     else if (b.dataset.tha === "more") { th.open = !th.open; thRender(); }
     else if (b.dataset.tha === "jma") {   // 別のブラウザのウィンドウで開く（タブだと × でブリーフィングごと閉じるおそれがあるため）
-      const u = "https://www.jma.go.jp/bosai/nowc/#zoom:10/lat:" + th.site.lat.toFixed(4) + "/lon:" + th.site.lon.toFixed(4) + "/colordepth:normal/elements:thns";
+      const u = "https://www.jma.go.jp/bosai/nowc/#zoom:9/lat:" + th.site.lat.toFixed(4) + "/lon:" + th.site.lon.toFixed(4) + "/colordepth:normal/elements:thns";
       const w = window.open(u, "hbJmaThunder", "popup=yes,width=1200,height=860,left=60,top=40,resizable=yes,scrollbars=yes");
       if (!w) toast("別ウィンドウを開けません（ポップアップが止められています）", true); else try { w.focus(); } catch (e) { /* 無視 */ }
     }
@@ -4993,7 +5097,8 @@
     // 12/5 端数の処理：燃料の残りが1分ぶん未満（救助活動時間は1分単位のため出る端数）は、全行程がちょうど燃料限界で終わるように表示をそろえる
     //   端数は救助活動時間を自動値にしたときの全行程で求め、＋−で救助活動時間を変えても同じ端数を除く（帯の目盛・Bingo の線がずれないように）
     const segR = segs.find((x) => x.cls === "rescue"), rAuto = D.arrive ? rescue : Math.max(0, D.act);
-    const fr = D.limit - (usedF - (segR ? segR.min : 0) + rAuto), snap = fr >= 0 && fr < 1 - 1e-9;
+    //   12/6 燃料搭載量を増やしたとき（残りが1分以上）も同じ端数を除く（Bingo の線と帰投開始がそろうように）
+    const fx = D.limit - (usedF - (segR ? segR.min : 0) + rAuto), fr = fx >= 0 ? fx - Math.floor(fx + 1e-9) : fx, snap = fx >= 0 && fr > 1e-9;
     const limit = snap ? D.limit - fr : D.limit, spare = limit - usedF;
     const rsv = Math.max(0, D.rsv || 0), endu = limit + rsv;   // snap 時は予備も全行程の直後から   // 予備燃料で飛べる時間（燃料限界の先に表示）
     // 燃料（飛行分）→ 出発からの経過時刻（分）。引継ぎ中は燃料の減りが遅い
@@ -5038,7 +5143,9 @@
     const half = bingo != null && D.lpmL > 0 ? Math.ceil((D.l3 + rsv) * D.lpmL / 2 - 1e-9) : null;
     // 12/5 Bingo の線の位置は、救助活動時間を自動値（実行時の残り時間）にしたときの帰投開始で固定する。
     //   ＋−で救助活動時間を変えても線は動かず、帰投の始まりが線より右（遅い＝燃料不足側）か左かで見て分かる
-    const c3fix = c3 - (segR ? segR.min : 0) + rAuto;
+    // 12/6 燃料搭載量を増減したときは、残燃料が Bingo Fuel になる時刻へ線を動かす（搭載量どおりの位置）。
+    //   ＝ 燃料（飛行分）で limit − 帰投 を使い切った時点。搭載量が既定のままなら上の自動値の帰投開始と同じ位置
+    const c3fix = i3 >= 0 ? Math.max(0, f2c(limit - D.l3)) : c3 - (segR ? segR.min : 0) + rAuto;
     // 帯（overflow:hidden）の外に名札を出すため、時刻目盛の側に置いて帯の上へ重ねる
     const bingoEl = bingo != null ? '<div class="tl-bingo" style="left:calc(' + pct(c3fix) + '% - 2px)" title="Bingo Fuel（帰投開始）"></div>' : "";
     // 12/5 出発時の燃料は左端、Bingo Fuel は帯の Bingo の線の真上（左の欄と重なるときは右へずらす。右端からはみ出さない）
